@@ -1,0 +1,92 @@
+# =============================================================================
+# CloudMapped — governance.yml
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+# Proprietary and confidential.
+#
+# PURPOSE
+#   Machine-enforce the governance rules that the project brief states but
+#   that nothing else checks: that the preserved original project plan is
+#   still byte-identical to what was supplied, and that no workflow uses a
+#   mutable action reference.
+#
+# WHY THIS EXISTS
+#   §184 requires a verbatim copy of the original brief be preserved before
+#   substantial implementation, and §185 makes that copy IMMUTABLE HISTORY —
+#   it must never be edited to track later decisions. A rule that depends on
+#   everyone remembering it is not a rule. This workflow turns §185 into a
+#   failing build: if either preserved copy is altered by so much as a byte,
+#   or the two copies drift apart, CI goes red and says so.
+#
+#   The action-pin gate implements §216 and §219. An action referenced by a
+#   branch or a floating major tag can be re-pointed by its owner at any
+#   time, which is a supply-chain compromise vector against a project that
+#   handles user credentials and user data.
+#
+# HISTORY
+#   Adapted from MeedyaConverter's scripts/security-check-action-pins.sh.
+#   That script deliberately ALLOWS `@v4`-style tags because flipping its
+#   existing references to SHAs was too large a change to make safely in one
+#   commit (its SECURITY.md F-010, POLISH tier). CloudMapped is greenfield
+#   with no legacy references, so it adopts the stricter SHA-only form from
+#   the outset rather than inheriting that debt.
+#
+#   Secret scanning is deliberately NOT here yet. It needs the MIT gitleaks
+#   CLI pinned to a version with a verified checksum — never the
+#   gitleaks/gitleaks-action, which on an unlicensed organisation repository
+#   exits 0 WITHOUT SCANNING and reports success. Tracked separately.
+# =============================================================================
+
+name: governance
+
+on:
+  push:
+    branches: [main, release-candidate, beta, alpha, 'working/**']
+  pull_request:
+    branches: [main, release-candidate, beta, alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: governance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan-integrity:
+    name: plan-integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The preserved original plan must be unaltered (§185)
+        run: |
+          set -euo pipefail
+          echo "Verifying the recorded checksums still hold..."
+          shasum -a 256 -c .claude/PROJECT_PLAN_ORIGINAL.sha256
+
+          echo "Verifying the Claude and Codex copies are byte-identical (§184)..."
+          cmp .claude/PROJECT_PLAN_ORIGINAL.md .openai/PROJECT_PLAN_ORIGINAL.md
+
+          echo "Verifying the section count has not changed..."
+          count=$(grep -cE '^# [0-9]+\. ' .claude/PROJECT_PLAN_ORIGINAL.md)
+          if [ "$count" -ne 263 ]; then
+            echo "::error::The preserved brief has ${count} numbered sections, expected 263."
+            echo "§185 makes this file immutable history. It is never edited to track later"
+            echo "decisions — the living plan in PROJECT.md is where those belong. If the owner"
+            echo "supplied a genuinely revised brief, §187 requires preserving it ALONGSIDE this"
+            echo "one as a new versioned source document, marking which supersedes which."
+            exit 1
+          fi
+          echo "OK — the original plan is intact: 263 sections, checksums match, copies identical."
+
+  action-pins:
+    name: action-pins
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Every action must be pinned to a full commit SHA (§216, §219)
+        run: bash .github/scripts/check-action-pins.sh .github/workflows

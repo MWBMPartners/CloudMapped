@@ -1,0 +1,76 @@
+# =============================================================================
+# CloudMapped — dependabot.yml
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+# Proprietary and confidential.
+#
+# PURPOSE
+#   Keep dependencies current on EVERY channel branch, not just the default.
+#
+# WHY THIS EXISTS
+#   GitHub raises Dependabot security PRs only against the repository's
+#   DEFAULT branch. CloudMapped's default is `main`, but §194 makes `main`
+#   the last tier of a promotion chain — development happens on `alpha`.
+#   Left at the default, a security fix would land on `main` and silently
+#   never reach the branch anyone is actually working on.
+#
+#   The house answer, used in SIGNula.id and WebMS-Intra, is to declare each
+#   ecosystem once per `target-branch`, covering all four tiers. §218 sets
+#   the dependency update policy; §219 covers supply chain.
+#
+# HISTORY
+#   Only `github-actions` is declared today because the repository has no
+#   package manifest yet — no Package.swift, no project.yml-generated
+#   project. The `swift` ecosystem must be added, also four times, as soon
+#   as a manifest exists.
+# =============================================================================
+
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: 'ci'
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: release-candidate
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: 'ci'
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: 'ci'
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: 'ci'
