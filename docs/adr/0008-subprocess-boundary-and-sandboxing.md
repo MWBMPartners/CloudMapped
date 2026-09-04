@@ -38,24 +38,40 @@ kind of premise that quietly forecloses designs nobody re-examines.
 
 The real constraints are narrower, and still decisive.
 
-1. **An inherited sandbox grants nothing new.** A child signed with
-   `com.apple.security.inherit` inherits the parent's restrictions *exactly*. An
-   rclone subprocess launched from a sandboxed component therefore reaches only
-   what the parent already holds — the container, plus whatever arrived through
-   user selection or a security-scoped bookmark — and never arbitrary user paths.
-   A transfer engine that cannot see the user's files is useless. The subprocess
-   is permitted; it is simply blind.
-2. **Library validation blocks third-party binaries.** Shipping an executable
-   built by someone else generally requires relaxing
-   `cs.disable-library-validation`, and sometimes
-   `cs.allow-unsigned-executable-memory` and
-   `cs.allow-dyld-environment-variables`. **MeedyaConverter sets exactly those
-   three in its Direct build.** Its App Store variant carries only `app-sandbox`,
-   `network.client`, `files.user-selected.read-write`, `files.bookmarks.app-scope`
-   and `files.downloads.read-write`, and cannot ship such a binary at all. The
-   distinction is third-party provenance, not subprocesses as such: that same
+1. **An inherited sandbox grants nothing new, and transfers less than it
+   looks.** A child signed with `com.apple.security.inherit` inherits the
+   parent's restrictions exactly, and it inherits the parent's **static**
+   entitlements — *not* the dynamic access the parent acquired at runtime. An
+   earlier draft of this ADR concluded from that the subprocess was simply
+   "blind"; the accurate position is narrower and more demanding. A
+   security-scoped bookmark the parent resolved, or a path the user chose in an
+   open panel, does not cross the process boundary on its own: it has to be
+   handed over deliberately, as an already-open file descriptor or as a bookmark
+   the child is given and resolves for itself. So a subprocess *can* be given
+   sight of the right files — but doing so is real engineering that must be
+   designed, tested and kept correct for every path a transfer touches, and it
+   never widens the inherited sandbox to arbitrary user paths.
+2. **Entitlement exceptions must be justified per helper, every time.** A second
+   premise worth correcting: library validation governs the libraries and
+   frameworks loaded **into** a process, not whether a process may launch
+   another executable. Third-party provenance alone therefore requires no
+   entitlement exception, and bundling rclone does not by itself imply
+   `cs.disable-library-validation`, `cs.allow-unsigned-executable-memory` or
+   `cs.allow-dyld-environment-variables`. Each of those is justified — or
+   refused — per helper, against what that helper actually loads: a binary that
+   loads only its own statically linked code is a different case from one that
+   `dlopen`s plugins or allocates executable memory. **MeedyaConverter sets
+   exactly those three in its Direct build**, while its App Store variant
+   carries only `app-sandbox`, `network.client`,
+   `files.user-selected.read-write`, `files.bookmarks.app-scope` and
+   `files.downloads.read-write`. That evidences how one sibling configured one
+   helper; it is not evidence that the exceptions are generally necessary, nor
+   that an App Store build could categorically never carry a bundled
+   executable. The cost this decision actually accepts is a recurring review
+   burden: every executor, and every upgrade of one, has to re-establish which
+   exceptions it needs and why. At the other end of the range, that same
    codebase performs SFTP by shelling out to the system's own `/usr/bin/scp`,
-   which raises none of these questions.
+   which needs no exception at all.
 3. **A File Provider extension is an app *extension*, not an app.** Its sandbox
    is tighter than an application's and its lifecycle is short and
    system-managed — the system starts and stops it around demand. That is a poor
@@ -78,11 +94,15 @@ The real constraints are narrower, and still decisive.
   execution work.** rclone is registered in `src-tauri/tool-versions.toml` and in
   `dependency_manager.rs` with a version floor of 1.60.0, and cleared in
   `THIRD_PARTY_LICENSES.md`. There is **zero invocation code** — no spawn, no
-  setting, no IPC command, no UI — deferred to its M11 milestone. Nothing in the
-  estate has ever run rclone, so no working integration is being displaced here.
-- **§44 has zero precedent anywhere in the organisation**, which is why the
-  extension gets the most conservative posture available rather than the most
-  capable one.
+  setting, no IPC command, no UI — deferred to its M11 milestone. No rclone
+  invocation was found in any of the repositories surveyed, at the revisions
+  surveyed, so no working integration is being displaced here. That is a
+  statement about the survey's coverage, not proof that nobody in the
+  organisation has ever executed rclone.
+- **§44 has zero precedent in any surveyed repository** — again, a scoped
+  finding rather than a claim that nobody has ever shipped one — which is why
+  the extension gets the most conservative posture available rather than the
+  most capable one.
 
 ### The seam already exists
 
@@ -104,11 +124,22 @@ inside the background Transfer Service, and only in Direct-distribution builds.*
 | **File Provider extension** | Yes, mandatory | **Never** | Native Swift only |
 | **User Session Agent** | Yes | No | Native Swift only |
 | **Background Transfer Service** | Distribution-dependent | Only in Direct builds | Native Swift always; `RcloneExecutor` only here, only in Direct builds |
-| **CLI (Mode C)** | No | Yes, under the same binary-trust rules | Native Swift always; rclone where the build includes it |
-| **Embedded runtime in a host app (Mode A)** | Inherits the host's status | Only if the host is unsandboxed and has opted in | Native Swift is the only universally available set |
+| **CLI (Mode C)** | No | **No** — delegates rclone to the Service | Native Swift in-process; rclone only via the Service |
+| **Embedded runtime in a host app (Mode A)** | Inherits the host's status | **No** — delegates rclone to the Service | Native Swift is the only universally available set |
 
-Four rules follow, and they are the operative part of this decision.
+Five rules follow, and they are the operative part of this decision.
 
+- **rclone runs in exactly one process; every other consumer delegates to it.**
+  The CLI, and an embedded runtime inside an unsandboxed host that has opted in,
+  are not additional places rclone may be spawned. They issue a transfer request
+  and the background Transfer Service executes it, exactly as any other consumer
+  does. Delegation is the rule because one place must own process supervision,
+  stdio draining, stall detection, orphan cleanup, credential resolution and
+  §102's bundling constraints; a second copy of that machinery in a CLI would be
+  a second home for the same class of bug and a second surface holding resolved
+  credentials. An earlier version of the table above read as though the CLI and
+  an opted-in host could spawn rclone themselves — they may not, and ADR-0010's
+  placement clause and `PROJECT.md`'s D-007 row state the same rule.
 - **Native Swift executors are the default, not the fallback.** rclone is an
   optimisation available in one process in one distribution channel. The platform
   must build, test and function fully with `RcloneExecutor` compiled out
@@ -118,9 +149,13 @@ Four rules follow, and they are the operative part of this decision.
   is what permits rclone to be replaced, or a native provider implementation to
   supersede it, without touching a consuming application.
 - **If rclone is bundled, it is bundled strictly (§102, §104):** a known version,
-  a known bundled location, a verified hash or signature, security monitoring, no
-  public remote-control API, restricted IPC, and ephemeral credentials and
-  configuration that never persist to disk in cleartext. **The first executable
+  a known bundled location, a verified hash or signature, security monitoring,
+  **no remote-control server at all**, restricted IPC, and ephemeral credentials
+  and configuration that never persist to disk in cleartext. ADR-0010 settles
+  the control surface and this ADR does not reopen it: communication is over the
+  subprocess's own pipes, with no listening socket and no localhost management
+  endpoint, so §102's "no public RC API" is read as *not available* rather than
+  *defaulted off*. **The first executable
   found on `$PATH` is never trusted** — §104 — which is a deliberate divergence
   from MeedyaDL, where PATH-discovered binaries are a stated product goal;
   CloudMapped moves user data, so its `dependency_manager.rs` cannot be reused
@@ -166,14 +201,24 @@ Four rules follow, and they are the operative part of this decision.
 - **rclone may end up carrying its weight badly.** If the native executors are
   good enough, an optional second backend that runs in one process in one channel
   is pure maintenance: a pinned version, a hash to re-verify on every upgrade, a
-  third-party licence obligation, entitlement relaxations that weaken the
-  hardened runtime, and a code path most users never exercise. Deleting
-  `RcloneExecutor` later must stay cheap, and §27 is what keeps it cheap.
-- **Relaxed entitlements are a real security cost.** `cs.disable-library-validation`
-  and friends exist to be load-bearing; switching them off in the Direct build to
-  host a third-party binary weakens the process that moves user data most.
-- **App Store distribution is foreclosed without rework.** Shipping to the App
-  Store would force the MAChiver-style two-target, two-bundle-identifier split,
+  third-party licence obligation, whatever entitlement exceptions its loading
+  behaviour turns out to require, and a code path most users never exercise.
+  Deleting `RcloneExecutor` later must stay cheap, and §27 is what keeps it
+  cheap.
+- **Every entitlement exception is a real security cost, and one that has to be
+  re-argued rather than inherited.** `cs.disable-library-validation` and its
+  neighbours exist to be load-bearing. Bundling a third-party binary does not
+  automatically require them — but where a particular helper's loading
+  behaviour does, switching them off in the Direct build weakens the process
+  that moves user data most, and the justification has to be re-established for
+  that helper and for every upgrade of it rather than copied from a sibling's
+  entitlement file.
+- **App Store distribution costs rework, and this ADR does not claim it is
+  impossible.** Confining rclone to Direct builds is this project's rule; it is
+  not a finding that App Store review would categorically refuse a bundled
+  executable, which is a question that would have to be tested against review
+  rather than asserted from an entitlement file. Either way, shipping to the App
+  Store would mean the MAChiver-style two-target, two-bundle-identifier split,
   with a second entitlement set, a second signing path and a second support
   matrix. **That is the named revisit condition on D-007**, and it is recorded as
   a known future expense rather than a surprise.
@@ -184,9 +229,9 @@ Four rules follow, and they are the operative part of this decision.
   `queue_watchdog.rs` are the estate's evidence that this is where the hard bugs
   are — its stall watchdog exists because of a real 1h50m silent hang.
 - **The File Provider extension gets the hardest requirements and the fewest
-  tools.** It is the highest-risk item in the brief, it has no precedent
-  anywhere in the organisation, and this decision denies it the escape hatch of
-  shelling out. That is the correct trade and it is still a constraint the
+  tools.** It is the highest-risk item in the brief, no precedent for it was
+  found in any surveyed repository, and this decision denies it the escape hatch
+  of shelling out. That is the correct trade and it is still a constraint the
   extension's authors will feel.
 
 **Benefits that are real, not consolation:**
@@ -207,13 +252,21 @@ Four rules follow, and they are the operative part of this decision.
 
 ## Open questions
 
-- **OG-4 — PKG and the Developer ID Installer certificate.** Whether the
-  Transfer Service is a per-user launchd agent or a system LaunchDaemon decides
-  its sandbox status, and therefore whether "Direct build" is even sufficient to
-  make the rclone path reachable. A LaunchDaemon normally needs a PKG installer,
-  and no `APPLE_INSTALLER_*` secrets or Developer ID Installer certificate exist
-  organisation-wide — MeedyaConverter removed its `.pkg` path for that reason.
-  Named here; **not closed here**.
+- **OG-4 — the Transfer Service's deployment model.** **Narrowed after
+  independent review.** The earlier framing here was wrong twice over: a
+  LaunchDaemon does *not* require a PKG — on the macOS 15 floor,
+  `SMAppService.daemon(plistName:)` registers a LaunchDaemon bundled inside the
+  application, with user approval and no installer package — and
+  agent-versus-daemon placement does not by itself determine whether the Service
+  is sandboxed. A PKG and a Developer ID **Installer** certificate are needed
+  only for deployment models that genuinely require one: managed or MDM rollout,
+  or provisioning the Service before the application is first launched. What is
+  open is therefore *which deployment model the Service ships under*, not
+  whether a daemon can exist. It stays open because no `APPLE_INSTALLER_*`
+  secrets and no Developer ID Installer certificate were found anywhere in the
+  surveyed configuration — MeedyaConverter removed its `.pkg` path for that
+  reason — so the installer path carries provisioning work the
+  bundled-registration path does not. Named here; **not closed here**.
 - **OG-7 — Apple Developer Team ID.** The entitlement sets this decision
   describes cannot be signed or notarised without it. Scaffolding is unaffected;
   every real build is blocked. Not closed here.
@@ -226,12 +279,8 @@ Four rules follow, and they are the operative part of this decision.
   This decision fixes *where* it would be permitted to run; it does not commit to
   shipping it. That call needs a measured comparison against the native
   executors, and no such measurement exists — CloudMapped has no product code
-  yet, and nothing in the estate has ever executed rclone.
-- **Which rclone control surface would be used is unknown.** §102 forbids a
-  public remote-control API and requires restricted IPC, which rules out the
-  obvious `rclone rcd` shape, but whether the integration is one-shot commands
-  with parsed output or a locally bound RC endpoint with an ephemeral credential
-  has not been designed. We do not know yet, and this ADR does not pretend to.
+  yet, and the survey found no rclone invocation in any of the repositories it
+  covered to measure against.
 - **The `PlatformCapability` reporting of executor availability needs a
   specification.** The capability layer must express "this build, in this
   process, can spawn a subprocess" so that `EffectiveCapability` narrows

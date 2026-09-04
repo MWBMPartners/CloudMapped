@@ -16,18 +16,28 @@ extensions and FUSE mounts **as the primary Finder integration**, with one narro
 escape: unless File Provider demonstrably cannot satisfy a documented requirement.
 
 **There is nothing to unwind.** The verified survey found no macFUSE, no kernel
-extension and no FUSE mount anywhere in the MWBM estate. This is not a migration
+extension and no FUSE mount in any surveyed repository. This is not a migration
 away from something; it is a first build.
 
 ### The risk, stated plainly
 
-**§44 has zero internal precedent, and it is the single highest-risk item in the
-brief.** The survey's grep for `NSFileProvider|FileProviderExtension|com.apple.fileprovider`
-across the estate returned CloudMapped's own brief and two prose mentions in
-MeedyaManager's documentation. Nothing else. No
+**§44 has no precedent in any surveyed repository, and it is the single
+highest-risk item in the brief.** The survey's grep for
+`NSFileProvider|FileProviderExtension|com.apple.fileprovider`
+across the surveyed repositories returned CloudMapped's own brief and two prose
+mentions in MeedyaManager's documentation. Nothing else: no
 `NSFileProviderReplicatedExtension`, no app-extension target of any kind, no
-`com.apple.developer.fileprovider` entitlement, no domain code, and nobody in the
-organisation has shipped one. The estate's only Finder-integration file at all —
+`com.apple.developer.fileprovider` entitlement and no domain code were found.
+
+That is a source-tree search of specific repositories at specific revisions, and
+the claim is scoped to what such a search can support. It establishes that there
+is **nothing internal to reuse** — which is the whole of the risk. It does not
+establish that nobody in the organisation has ever shipped a File Provider
+extension; organisational history beyond the surveyed repositories is simply
+unknown, and this ADR makes no claim about it. The conclusion is unchanged: this
+project starts the extension from zero.
+
+The only Finder-integration file found anywhere in the survey —
 `MAChiver/MAChiver/Extensions/FinderExtension/FinderActionExtension.swift` — says
 in its own header that it is a stub requiring a target that does not exist in that
 project's `project.yml`.
@@ -38,13 +48,13 @@ project's schedule risk:
 
 | Concern | Precedent available | Residual risk |
 | --- | --- | --- |
-| §43 native Swift, SwiftUI, AppKit interoperability | CloudMapped would be the **fourth** Swift/SwiftUI macOS codebase: MeedyaConverter (310 Swift files), `iHymns/appApple` (451), MAChiver (44), `MeedyaManager/macos` (26). | Near zero. |
+| §43 native Swift, SwiftUI, AppKit interoperability | CloudMapped would be the **fifth** Swift/SwiftUI macOS codebase, after the four already in the estate: MeedyaConverter (310 Swift files), `iHymns/appApple` (451), MAChiver (44), `MeedyaManager/macos` (26). | Near zero. |
 | §128 Developer ID, hardened runtime, notarisation, stapling | A proven pipeline to lift: `codesign.sh`, `notarize.sh`, `create-dmg.sh` and a release workflow in MeedyaConverter, with the organisation-level signing secrets verified present. | Near zero, pending **OG-7**. |
 | §129 DMG packaging | Same pipeline. (`PKG` is a separate matter — **OG-4**.) | Near zero. |
-| **§44 replicated File Provider** | **None.** | **The whole of it.** |
+| **§44 replicated File Provider** | **None found.** | **The whole of it.** |
 
 Every other Apple-native concern has three or four working implementations to
-copy. This one has none, and no colleague to ask.
+copy. This one has none, and no colleague known to have built one.
 
 ### Why File Provider anyway
 
@@ -139,8 +149,8 @@ contradiction of it.
 
 ## Consequences
 
-- **A steep, unavoidable learning curve with no internal help.** Every other
-  Apple-native problem in this project can be solved by reading a sibling
+- **A steep, unavoidable learning curve with no internal help in reach.** Every
+  other Apple-native problem in this project can be solved by reading a sibling
   repository. This one cannot. Estimates for the extension are unreliable in a way
   the rest of the schedule is not, and the first honest measurement will come from
   the `MockProvider` spike rather than from planning. The project should expect
@@ -150,7 +160,8 @@ contradiction of it.
   extension is a system-hosted process with a short, system-managed lifecycle;
   investigation runs through unified logging and the system's own File Provider
   diagnostics rather than a debugger attached to a process CloudMapped controls.
-  Nobody in the organisation has used that toolchain before.
+  No use of that toolchain was found in any surveyed repository, so no worked
+  example exists to follow.
 - **The extension's constraints propagate architecturally.** They are the reason
   for XcodeGen (D-005), they set the floor's revisit condition (D-006), and they
   fix the sandbox and subprocess boundary (D-007, ADR-0008). A future wish to
@@ -204,8 +215,8 @@ contradiction of it.
   conformance suite, and `MockProvider` must be able to simulate the degenerate
   case.
 - **Do Microsoft Office's save patterns pass §46?** Genuinely unknown. Only real
-  testing against real Office answers it, and no such test has been run anywhere
-  in the estate.
+  testing against real Office answers it, and no such test was found in any
+  surveyed repository.
 - **OG-7 — Apple Developer Team ID.** Not supplied. Blocks the
   `com.apple.developer.fileprovider` entitlement, domain registration and every
   end-to-end demonstration of this decision. Not closed here.

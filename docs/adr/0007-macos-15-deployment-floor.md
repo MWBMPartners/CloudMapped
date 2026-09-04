@@ -87,8 +87,19 @@ Three rules follow:
 2. **Availability gating is concentrated**, in one design-language layer inside
    CloudMapped Desktop rather than at every call site. Nothing below the UI layer
    is permitted to branch on OS version for appearance.
-3. **The floor is expressed once**, in `project.yml` and in the
-   `PlatformCapability` inputs, and is read from there.
+3. **The floor is declared in two build manifests and nowhere else.** An earlier
+   formulation named `project.yml` alone; that is wrong, because standalone
+   SwiftPM reads neither `project.yml` nor `PlatformCapability`. A package's
+   deployment target comes from the `platforms:` setting in `Package.swift`, and
+   ADR-0013 requires the Runtime to build and test with SwiftPM alone, without
+   the generated Xcode project present. So `Package.swift` carries the floor for
+   the SwiftPM graph and `project.yml` carries it for the generated Xcode
+   project; **the two must agree**, and `PlatformCapability` surfaces that single
+   value to the rest of the code rather than defining it. No other file carries a
+   version literal for this. Keeping the two manifests in step is a real
+   maintenance obligation, not a formality — a divergence compiles cleanly on one
+   path and fails or silently drifts on the other — so a CI check asserts that
+   the declared floors match.
 
 **Where this departs from the brief's literal text.** §52 lists the current
 Apple visual design language among Apple's requirements, and at the time of
@@ -129,11 +140,15 @@ one.
   That appcast infrastructure does not exist (**OG-1**). Lowering the floor to
   macOS 14 after shipping is materially worse: every API used freely on the
   assumption of macOS 15 would have to be found and gated retroactively.
-- **The decision is coupled to the highest-risk item in the brief.** §44 has zero
-  precedent in the estate — no `NSFileProviderReplicatedExtension`, no extension
-  target, no `com.apple.developer.fileprovider` entitlement, and nobody in the
-  organisation has shipped one. The floor decides which of §44's listed APIs are
-  available, so it is being fixed before its riskiest consumer is understood.
+- **The decision is coupled to the highest-risk item in the brief.** §44 has no
+  precedent in any surveyed repository: the source-tree survey found no
+  `NSFileProviderReplicatedExtension`, no extension target and no
+  `com.apple.developer.fileprovider` entitlement at the revisions examined. That
+  establishes there is nothing to reuse — scoped deliberately, because a search
+  of specific repositories at specific revisions cannot establish that nobody in
+  the organisation has ever shipped one. The floor decides which of §44's listed
+  APIs are available, so it is being fixed before its riskiest consumer is
+  understood.
   **Revisit condition: if a File Provider capability §44 requires proves to be
   macOS 26-only, this ADR is superseded rather than amended.**
 - **Divergence from iHymns**, the largest Apple codebase in the estate at 451

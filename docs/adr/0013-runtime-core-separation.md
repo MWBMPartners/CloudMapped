@@ -103,9 +103,20 @@ Everything in `Sources/` — `CloudMappedCore`, `CloudMappedRuntime`,
 `Desktop`, `FileProviderExtension`, `Agent`, `Service` — is an Xcode target
 declared only in `project.yml` (D-005). Targets in `Apps/` depend on targets in
 `Sources/`. **No target in `Sources/` may depend on anything in `Apps/`**, and
-because SwiftPM has no knowledge that the `Apps/` targets exist, that dependency
-cannot be expressed even by mistake. The illegal direction is unrepresentable
-rather than merely discouraged.
+because `Package.swift` declares no `Apps/` target, no such dependency exists in
+the current package graph.
+
+An earlier draft of this ADR claimed the illegal direction was *unrepresentable*.
+That was too strong, and it is corrected here because the overstatement is the
+kind a future reader would inherit: a SwiftPM target's `path` can be pointed at
+any directory in the repository, including one under `Apps/`, so the dependency
+is perfectly expressible in the manifest. It is simply not expressed today. If
+the stronger invariant is genuinely wanted — and *enforced by build structure*
+is the whole point of this decision — it needs a manifest check: a CI step that
+parses `Package.swift` and asserts every declared target `path` resolves under
+`Sources/` or `Tests/`. That check does not exist yet and is work this decision
+owes; until it lands, point 1 is enforced by the package graph as it stands
+rather than by anything that would stop a determined edit.
 
 **2. Desktop-only frameworks stop at the boundary.** No file under
 `Sources/CloudMappedCore/` imports SwiftUI, AppKit, FileProvider or any
@@ -238,11 +249,14 @@ rhetorical one.
   models over runtime data instead. That is friction on every screen, paid
   continuously, in exchange for a property that is invisible when it is working.
 - **The CLI and the Agent/Service are real work pulled forward.** §239 would
-  have allowed them at Stage 7. Headless has no precedent anywhere in the
-  estate — the survey records that MeedyaDL, the mature orchestration codebase,
-  is a Tauri GUI with no CLI entry point, no daemon, no Dockerfile and no
-  headless mode — so Mode C is greenfield, and part of its cost is now being
-  paid during Foundation purely to keep the boundary honest.
+  have allowed them at Stage 7. The survey found nothing headless to reuse in
+  the repositories it covered: MeedyaDL, the mature orchestration codebase, is
+  at the surveyed revision a Tauri GUI with no CLI entry point, no daemon, no
+  Dockerfile and no headless mode. That is a statement about the surveyed
+  repositories at those revisions, not a claim that nobody in the organisation
+  has ever built a headless tool. On the evidence available, Mode C is
+  greenfield, and part of its cost is now being paid during Foundation purely to
+  keep the boundary honest.
 - **Cross-module boundaries cost compile time**, and occasionally cost runtime
   performance where a value must be copied across a module edge rather than
   shared.
@@ -277,10 +291,17 @@ rhetorical one.
   partly downstream of OG-8 and is recorded as open question 9 in
   `docs/ARCHITECTURE.md`. Not settled here.
 - **OG-4 — Background Transfer Service installation** (per-user launchd agent or
-  system LaunchDaemon, the latter implying a PKG that no organisation-wide
-  Developer ID Installer certificate exists to sign) is not decided by this ADR
-  and is not affected by it. The Service is a consumer in `Apps/` whichever
-  answer is chosen; only its installation mechanism changes.
+  system LaunchDaemon) is not decided by this ADR and is not affected by it. One
+  correction is worth carrying, because the wrong version is widely believed: a
+  LaunchDaemon does **not** inherently require a PKG. On the macOS 15 floor,
+  `SMAppService.daemon(plistName:)` registers a LaunchDaemon bundled inside the
+  app, with user approval and no installer package. A PKG — and the
+  organisation-wide Developer ID **Installer** certificate that does not exist to
+  sign one — is needed only for deployment models that genuinely require it, such
+  as managed/MDM rollout or provisioning before the app is first launched. OG-4
+  is therefore a choice of deployment model, not a question of whether a daemon
+  is possible. The Service is a consumer in `Apps/` whichever answer is chosen;
+  only its installation mechanism changes.
 - **OG-6 — the App Group identifier shared with MeedyaConverter** blocks
   cross-process state between the Agent, the Service and the File Provider
   extension. It is worth recording that this gate falls entirely on the `Apps/`

@@ -40,6 +40,13 @@ against facts the brief could not have known.
 
 ### What the survey found
 
+Everything below describes `MWBMPartners/MeedyaSuite-core` as its source tree
+stood on 2026-09-04 on branch `feature/work-in-progress`, which is the branch
+the survey read. The branch matters, because that branch's own docs report
+different test counts from `main`: any claim here about what core provides
+*today* is a claim about that revision, and should be re-observed before it is
+leaned on again.
+
 - **Every responsibility on §16's list is an I/O side effect against a live
   service.** That collides with that workspace's own written Principle 2 —
   *"results only, not side effects — crates return data; consumers handle I/O"* —
@@ -53,21 +60,29 @@ against facts the brief could not have known.
   covering music search, cover art, lyrics and similar. There is nothing
   resembling put, get, list, delete or stat. The word "providers" invites exactly
   this misreading, and the trait cannot express a storage provider.
-- **Zero storage code exists.** An exhaustive case-insensitive search of the
-  workspace for `cloud|s3|webdav|sftp|rclone|upload|multipart|bucket|transfer|
-  storage` returns only unrelated hits: a token-bucket rate limiter, HDR PQ
-  *transfer* curves, and keyring credential *storage*.
-- **Blast radius.** Both real consumers take `features = ["full"]`, so a
-  connector crate would enter MeedyaDL's and MeedyaManager's dependency graphs
-  whether either uses it or not, and every CloudMapped contract change would
-  require manual git-revision bumps in two repositories.
-- **It would reach no Swift application.** `bindings/swift/` is a six-line
-  placeholder README, and MeedyaConverter's `Package.swift` gates the dependency
-  behind `SUITE_CORE=1` pointing at a product that does not exist. The first
-  first-party integration target (§209) is a Swift application, and a crate there
-  cannot reach it.
-- **No release process.** No crates.io publishing, no semver tags — only branch
-  snapshots.
+- **No storage code was found.** A case-insensitive search of that source tree
+  for `cloud|s3|webdav|sftp|rclone|upload|multipart|bucket|transfer|storage`
+  returns only unrelated hits: a token-bucket rate limiter, HDR PQ *transfer*
+  curves, and keyring credential *storage*. That is a finding about the tree as
+  checked out, not about the workspace's whole history.
+- **Blast radius, under the obvious implementation.** Workspace membership alone
+  would not cause this: a crate reaches a consumer only once it is wired into the
+  `meedya-core` facade and into that facade's `full` feature, which is how the
+  workspace's crates reach consumers today and therefore how anyone would
+  naturally add another. Wired that way, and with both real consumers taking
+  `features = ["full"]`, a connector crate would enter MeedyaDL's and
+  MeedyaManager's dependency graphs whether either uses it or not. Avoiding that
+  means deliberately holding the crate out of the facade — a standing exception
+  to the workspace's own pattern that someone has to keep remembering. Either
+  way, every CloudMapped contract change would require manual git-revision bumps
+  in two repositories.
+- **It reaches no Swift application in what was surveyed.** `bindings/swift/` is
+  a six-line placeholder README, and MeedyaConverter's `Package.swift` gates the
+  dependency behind `SUITE_CORE=1` pointing at a product that does not exist. The
+  first first-party integration target (§209) is a Swift application, and on the
+  revisions observed a crate in core cannot reach it.
+- **No release process was found** on that branch: no crates.io publishing, no
+  semver tags — only branch snapshots.
 
 ### Why §207 wins
 
@@ -185,10 +200,13 @@ premises about MeedyaSuite-core that the survey contradicted.
   (§185), so anyone reading §16 finds a design that is not being built and must
   reach this ADR to learn why. `docs/ARCHITECTURE.md` §2.4 and the D-003 row in
   `PROJECT.md` mitigate that, but the friction is permanent.
-- **The evidence has a shelf life.** The survey characterised MeedyaSuite-core as
-  it stood on 2026-09-04, on a branch it named. If that workspace grows Swift
-  bindings and a release process, the strongest objections here dissolve and this
-  decision should be revisited — which is precisely the revisit condition
+- **The evidence has a shelf life, and a scope.** The survey characterised
+  MeedyaSuite-core as it stood on 2026-09-04 on `feature/work-in-progress`, and
+  supports statements about the repositories it read at the revisions it read
+  them — not about the workspace's history or about what exists elsewhere. If
+  that workspace grows Swift bindings and a release process, the strongest
+  objections here dissolve and this decision should be revisited — which is
+  precisely the revisit condition
   recorded against D-003 and, under D-008, would be handled by superseding this
   ADR rather than editing it.
 

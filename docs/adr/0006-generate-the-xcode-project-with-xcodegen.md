@@ -16,9 +16,10 @@ Nothing in that list constrains the build system.
 `NSFileProviderManager`, domains, the working set, sync anchors, placeholders,
 `fetchContents`, content and metadata versions, `signalEnumerator`. A replicated
 File Provider is an **app extension**, and an app extension is an Xcode target.
-**SwiftPM cannot build app-extension targets.** There is no flag, no plugin and
-no workaround: the moment §44 is in scope, a pure-SwiftPM layout stops being an
-option.
+**SwiftPM has no app-extension target type.** There is no flag, no plugin and no
+workaround: the moment §44 is in scope, a pure-SwiftPM layout stops being an
+option and an Xcode project becomes necessary. That is the whole of the forced
+constraint — it says nothing yet about *how* the project should be produced.
 
 That collides with the estate and with the brief's own suggested tree:
 
@@ -28,14 +29,31 @@ That collides with the estate and with the brief's own suggested tree:
   house pattern a new Swift project would naturally copy.
 - **§229's proposed tree** — `App/`, `FileProviderExtension/`, `Agent/`,
   `Service/` as flat siblings alongside `Shared/` — reads exactly like that pure
-  package. Taken literally it is **unbuildable**, because the second of those
-  directories is the one SwiftPM cannot compile.
+  package. Read as a *SwiftPM package* it does not build, because the second of
+  those directories holds a target type SwiftPM has no equivalent for. Read as a
+  *directory layout* it is entirely fine: an earlier draft of this ADR called
+  §229's layout itself "unbuildable", which was wrong. Directory placement does
+  not determine target type, and those four directories build without complaint
+  under an Xcode project wherever they sit.
 
-So the pattern CloudMapped would otherwise inherit is simply unavailable to it.
-This is a constraint imposed by Apple's toolchain, not a preference expressed by
-this project.
+So the pattern CloudMapped would otherwise inherit — a project with no
+`.xcodeproj` at all — is simply unavailable to it. That much is a constraint
+imposed by Apple's toolchain, not a preference expressed by this project.
 
-Two precedents in the estate show the alternative already works here:
+**But the constraint forces an Xcode project; it does not force XcodeGen.**
+There were two ways to have one:
+
+- **A hand-maintained `.xcodeproj`, committed to git.** Rejected. `.pbxproj`
+  merge conflicts are unmanageable — opaque UUIDs, duplicated file references,
+  a format no human resolves confidently — and target, entitlement and signing
+  configuration ends up buried in a file nobody reviews. On a project where
+  §44's extension wiring will be revised repeatedly, that is the wrong place to
+  keep it.
+- **Generating the project from a committed declarative spec.** Chosen. The
+  configuration that matters is held in one reviewable text file, and the
+  project itself becomes a build product.
+
+Two precedents in the estate show the generated approach already works here:
 
 - `iHymns/appApple/project.yml` — XcodeGen driving a 451-file multiplatform
   Swift codebase, with build settings layered into `Config/Shared.xcconfig` and
@@ -92,10 +110,11 @@ Apps/                       # Xcode-only targets
 └── Service/
 ```
 
-§229's four flat application directories move under `Apps/`. The directory
-boundary is not cosmetic: it marks exactly where SwiftPM stops working, so the
-rule "if it is under `Sources/`, `swift test` must build it" stays mechanically
-checkable rather than remembered.
+§229's four flat application directories move under `Apps/`. This is a
+convention chosen for legibility, not a build requirement — an Xcode target can
+reference sources wherever they sit. The boundary earns its place by making one
+rule mechanically checkable rather than remembered: *if it is under `Sources/`,
+`swift test` must build it.*
 
 ### Where this departs from the brief's literal text
 
@@ -106,18 +125,23 @@ checkable rather than remembered.
   preserved, and arguably better served. Editing targets through Xcode's
   inspector is now the wrong move, and that inversion is stated plainly because
   it is the single most likely thing for a contributor to get wrong.
-- **§229's flat layout is not followed as written**, for the reason above. The
-  brief is authoritative about intent; the premise that a flat package tree
-  could hold a File Provider extension is a factual one, and it is wrong.
+- **§229's flat layout is not followed as written**, for the reason above — a
+  legibility convention, freely chosen, and the brief's own "adjust
+  intelligently" covers it. The one factual correction to the brief is narrower
+  than an earlier draft of this ADR claimed: a flat *package* cannot hold a File
+  Provider extension, because SwiftPM has no app-extension target type. The flat
+  *layout* was never the problem, and would build perfectly well under an Xcode
+  project.
 
 ## Consequences
 
 **Costs, and the things this project would rather not have:**
 
 - **Every contributor needs XcodeGen installed**, and so does CI. That is a new
-  toolchain dependency on a project that could otherwise be built with the Swift
-  toolchain alone. The version must be pinned, because two XcodeGen versions can
-  generate materially different projects from identical input.
+  third-party toolchain dependency, and it is one the rejected alternative — a
+  committed `.xcodeproj` — would not have incurred. The version must be pinned,
+  because two XcodeGen versions can generate materially different projects from
+  identical input.
 - **A fresh clone cannot be opened in Xcode.** There is no `.xcodeproj` until
   someone runs the generator. This is a genuine friction point for a new
   contributor and has to be the first line of the setup instructions.
@@ -134,11 +158,19 @@ checkable rather than remembered.
   learned, usually the hard way.
 - **Divergence from MeedyaConverter and MeedyaManager.** A contributor moving
   between CloudMapped and the other Swift codebases faces two different build
-  models. That cost is accepted because there is no alternative, not because it
-  is small.
-- **Xcode-version drift.** XcodeGen writes an `objectVersion` and default
-  settings that track the Xcode in use, so upgrading Xcode can change what a
-  regeneration produces even when `project.yml` has not been touched.
+  models. That cost is accepted because a pure-SwiftPM layout is not available
+  to a project shipping an app extension, not because the cost is small. Only
+  the *form* of the divergence was chosen; the divergence itself was not.
+- **The project format has to be pinned deliberately.** An earlier draft of this
+  ADR said the generated `objectVersion` tracks whichever Xcode is installed. It
+  does not: the emitted format comes from XcodeGen's own `options.projectFormat`
+  and `options.xcodeVersion` spec keys, falling back to the generator's own
+  defaults where they are unset — so it follows the *generator*, not the
+  toolchain. `project.yml` therefore sets those keys explicitly, which makes
+  regeneration deterministic and any format change a reviewable diff rather than
+  a side effect of whose machine ran the generator. SDK and toolchain drift is a
+  real concern too, but a separate one, handled through the deployment target
+  and the `Configs/` layer.
 
 **Benefits that are real, not consolation:**
 
@@ -150,9 +182,9 @@ checkable rather than remembered.
 - **The target graph becomes reviewable.** Adding an extension target, an App
   Group, or an entitlement shows up as a readable diff in a pull request instead
   of disappearing into a binary-ish blob. This matters more than usual here:
-  §44 has **zero precedent anywhere in the estate**, and the extension's target,
-  entitlement and App Group wiring will be got wrong several times before it is
-  right.
+  §44 has **no precedent in any surveyed repository**, and the extension's
+  target, entitlement and App Group wiring will be got wrong several times
+  before it is right.
 - **Missing targets are diagnosable by reading one file.** `MAChiver`'s Finder
   extension source carries a header saying it needs a target that does not exist
   in that repository's `project.yml` — the discrepancy is visible in a single
@@ -184,9 +216,11 @@ suggestions read as decisions the project never made.
   already carries two bundle identifiers differing only by letter case. The
   identifier must be agreed with that repository before either side signs. This
   ADR names the gate; it does not choose the identifier.
-- **OG-4 — PKG and the Developer ID Installer certificate.** Whether `Service/`
-  needs a LaunchDaemon determines whether an installer target belongs in
-  `project.yml` at all. Undecided, and not decided here.
+- **OG-4 — the Service deployment model.** A LaunchDaemon does not by itself
+  require an installer: on the macOS 15 floor `SMAppService.daemon(plistName:)`
+  registers one bundled inside the app. What OG-4 settles is the *deployment
+  model*, and only the installer path puts a PKG target and a Developer ID
+  **Installer** certificate into `project.yml`. Undecided, and not decided here.
 - **XcodeGen version pinning and CI's role are not yet settled.** Whether the
   version is pinned via Mint, Homebrew with a checked version assertion, or
   something else — and whether CI regenerates the project or merely verifies

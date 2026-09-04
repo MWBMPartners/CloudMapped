@@ -51,29 +51,36 @@ improvements, all without modifying every consuming app. This is the load-bearin
 rule of this ADR. As long as no consumer can name an executor, the choice of
 executor stays reversible for the life of the product.
 
-### What the estate actually contains
+### What the surveyed repositories actually contain
 
-From the verified survey, and from nowhere else:
+From the read-only survey of 2026-09-04, and from nowhere else. Every finding
+below is a statement about the repositories it names, at the revisions read on
+that date; none of it establishes what does or does not exist elsewhere in the
+organisation.
 
 - **MeedyaDL has the acquisition half of rclone and none of the execution
   half.** rclone is registered in `src-tauri/tool-versions.toml` under
   `[rclone]` and in `dependency_manager.rs` (`get_rclone_url()`, around line
   1164), with a platform-and-architecture URL resolver, a version floor of
   `1.60.0`, and licence clearance recorded in that repository's
-  `THIRD_PARTY_LICENSES.md` and `ACKNOWLEDGEMENTS.md`. There is **zero
-  invocation code**: no subprocess spawn, no setting, no IPC command, no user
-  interface. The work is deferred to that project's M11, issue #859.
-- **No other sibling touches it.** MeedyaConverter — the reference integration
-  under §209 and the only repository shipping working cloud transfer code —
-  has no rclone, no WebDAV and no Bunkr anywhere in `Sources/`, `Tests/`,
-  `docs/` or its root Markdown. MeedyaManager has no occurrence of `rclone`
-  at all.
+  `THIRD_PARTY_LICENSES.md` and `ACKNOWLEDGEMENTS.md`. In the revision read
+  there is **zero invocation code**: no subprocess spawn, no setting, no IPC
+  command, no user interface. The work is deferred to that project's M11,
+  issue #859.
+- **No other surveyed sibling touches it.** MeedyaConverter — the reference
+  integration under §209 and the only surveyed repository shipping working
+  cloud transfer code — has no rclone, no WebDAV and no Bunkr anywhere in
+  `Sources/`, `Tests/`, `docs/` or its root Markdown. MeedyaManager has no
+  occurrence of `rclone` in the tree that was read.
 
-So nothing in the organisation has ever driven rclone. §27 is trivially
-satisfied by the estate today because nothing invokes it, and every line of an
+So **no rclone invocation was found in any surveyed repository**, which is a
+statement about what the survey read rather than proof that nobody in the
+organisation has ever driven rclone. It is sufficient for the purpose here:
+there is no working integration to reuse or displace, §27 is trivially
+satisfied because nothing found invokes rclone, and every line of an
 `RcloneExecutor` is new work.
 
-### The house pattern for external binaries is the opposite of §104
+### The pattern in the surveyed repositories is the opposite of §104
 
 This matters more than the rclone gap, because it is where CloudMapped will be
 tempted to reuse code that does not fit.
@@ -89,8 +96,8 @@ tempted to reuse code that does not fit.
   checks that the path is absolute, that the file exists, and that its parent
   directory is not world-writable (Unix `& 0o002`). On Windows it returns
   unconditionally `true`.
-- **"Known hash" is aspirational everywhere.** **No external binary is
-  hash-pinned anywhere in MeedyaDL.** The `[mirror.asset_hashes]` and
+- **"Known hash" is aspirational throughout.** **No external binary is
+  hash-pinned in the MeedyaDL revision read.** The `[mirror.asset_hashes]` and
   `[gpac.windows_installer]` tables are commented-out templates carrying
   all-zero placeholders; the active tables carry no hashes. The **primary**
   download path calls `archive::download_and_extract()` with no hash argument at
@@ -111,7 +118,7 @@ first executable found on `$PATH` is never trusted; bundled means known
 location, known version, known hash. The postures cannot be reconciled, and
 CloudMapped takes the strict one.
 
-### The estate's genuinely strong pattern is in the packaging repository
+### The strongest pattern the survey found is in the packaging repository
 
 `dockerWrapperForMeedyaDL` already does fail-closed supply-chain verification
 properly, and it is the shape worth reimplementing:
@@ -137,7 +144,10 @@ bundled rclone would have to follow.
 Provider extension and the User Session Agent never spawn one; `RcloneExecutor`
 is permitted only in the Background Transfer Service, only in
 Direct-distribution builds; native Swift executors are the default everywhere.
-This ADR does not reopen that and does not restate its reasoning.
+That is a rule about **one process**, not a policy applied component by
+component: the Service is the only place an rclone subprocess is ever spawned,
+and every other consumer that needs the rclone path delegates the operation to
+the Service. This ADR does not reopen that and does not restate its reasoning.
 
 **This ADR claims no `Decision ID`.** The placement half of the rclone question
 is **D-007**, recorded in ADR-0008; the architectural role of an execution
@@ -169,9 +179,17 @@ Specifically, and non-negotiably:
    out.** This is the mechanical test of this whole ADR: a build flag, exercised
    in CI, not a stated intention. If the product cannot pass its suite without
    rclone, it has become the thing §3 forbids.
-5. **Placement follows D-007 exactly** — Background Transfer Service only,
-   Direct-distribution builds only. Never the File Provider extension, never the
-   User Session Agent, never an embedded runtime inside a sandboxed host.
+5. **Placement follows D-007 exactly, and *only* is literal.** The Background
+   Transfer Service is the sole process in which an rclone subprocess is ever
+   spawned, and only in Direct-distribution builds. Never the File Provider
+   extension, never the User Session Agent, never an embedded runtime inside a
+   host application, and never the CLI. **Any other consumer that needs the
+   rclone path delegates the operation to the Service** over the established IPC
+   and the Service spawns the process; the CLI in Mode C and an embedded runtime
+   in Mode A reach `RcloneExecutor` that way or not at all. ADR-0008's component
+   table is read subject to this: a row recording that rclone is *available* to a
+   component means available by delegation, never that the component may spawn
+   it.
 
 **If rclone is ever bundled, §102 applies in full, and every clause of it:**
 
@@ -185,13 +203,25 @@ Specifically, and non-negotiably:
 | **Restricted IPC** | Communication is over the process's own pipes within the Background Transfer Service. No listening socket, no localhost management surface; §114 already forbids an unauthenticated one. |
 | **Ephemeral credentials and configuration** | Configuration and credentials are supplied per job and never persist to disk in cleartext. A `CredentialReference` is resolved as late as possible and the resolved secret is never written to a configuration file. |
 
+**The control surface is settled here, and ADR-0008 defers to this.** ADR-0008
+left open which rclone control surface an integration would use. It is decided:
+the subprocess is driven entirely through **its own stdin, stdout and stderr
+pipes**, as a child of the Background Transfer Service. There is **no `rclone
+rcd`, no remote-control server, and no listening socket on any interface,
+loopback included** — §102's *no public RC API* is read as forbidding the RC
+server outright rather than requiring it to be secured, and its *restricted IPC*
+as permitting only the parent-child pipe. A locally bound RC endpoint with an
+ephemeral credential is therefore not an option to be weighed later; it is out.
+What remains an implementation detail is only whether a job is one invocation or
+several, which changes nothing about the surface.
+
 **Two additions this ADR makes to §102**, both motivated by the survey rather
 than by the brief:
 
 - **The child's environment is constructed, never inherited.** The subprocess is
-  launched with an explicitly built environment, because the estate's convention
-  is verbatim inheritance and a process holding resolved credentials must not
-  pass the parent's environment on.
+  launched with an explicitly built environment, because the convention in every
+  surveyed repository is verbatim inheritance and a process holding resolved
+  credentials must not pass the parent's environment on.
 - **Failures are translated.** An executor's diagnostics are mapped into
   CloudMapped's own error taxonomy before they reach a user or a receipt, so
   that §83's explainability requirement holds on the rclone path as it does on
@@ -285,9 +315,10 @@ points.
   Windows — and its absent hash pinning all fail CloudMapped's posture. Hash
   pinning, an immutable version pin, environment construction, remote-control
   suppression and ephemeral credential handling must all be built here. The
-  strongest available precedents are in POSIX shell in a packaging repository
-  and in one Swift staging script, not in a reusable runtime component.
-- **Divergence from house practice has a maintenance cost.** The organisation's
+  strongest precedents the survey found are in POSIX shell in a packaging
+  repository and in one Swift staging script, not in a reusable runtime
+  component.
+- **Divergence from house practice has a maintenance cost.** The surveyed
   binary-adoption code cannot be shared with CloudMapped in either direction,
   and an engineer moving between MeedyaDL and CloudMapped meets the opposite
   convention with the same vocabulary. Accepted, and already recorded under
@@ -314,14 +345,14 @@ points.
   separate decision requiring the licence assessment, the §105 registers and a
   security review, and it should be recorded as its own ADR.
 - **Where would rclone actually beat a native Swift executor?** Unmeasured. No
-  benchmark exists in this project or anywhere in the estate, and nothing in the
-  organisation has ever executed rclone. Adopting on the strength of §100's
+  benchmark exists in this project or in any surveyed repository, and no rclone
+  execution was found in any of them either. Adopting on the strength of §100's
   adjective, without measurement, would turn §99's *record major choices* into a
   rationalisation rather than a record.
 - **rclone's licence at the pinned version.** Not assessed. Blocks bundling
   outright.
-- **§103's rsync review.** No legal or security review of rsync exists anywhere
-  in the organisation. `RsyncExecutor` therefore stays a named seam with no
+- **§103's rsync review.** No legal or security review of rsync was found in any
+  surveyed repository. `RsyncExecutor` therefore stays a named seam with no
   implementation, and remote and block-level functionality that might have used
   it is unevaluated.
 - **OG-7 — Apple Developer Team ID.** Not supplied. No signed, notarised,
@@ -329,15 +360,24 @@ points.
   staging script, the recursive nested signing, the stapled result — has never
   been exercised end to end. Blocks all signing and notarisation. Not closed
   here.
-- **OG-4 — PKG and Developer ID Installer certificate.** The Background Transfer
-  Service is the only process permitted to host `RcloneExecutor`, and how that
-  Service is installed is unsettled: no `APPLE_INSTALLER_*` secrets and no
-  installer certificate exist organisation-wide. This does not change the
-  executor's placement, but it blocks shipping the Service at all (§106–§110).
-  Not closed here.
+- **OG-4 — Service deployment model.** The Background Transfer Service is the
+  only process permitted to host `RcloneExecutor`, and how that Service is
+  installed is unsettled. An earlier framing of this gate — that the missing
+  Developer ID **Installer** certificate blocks shipping the Service at all — was
+  wrong and is corrected here, because a reader is likely to arrive holding it:
+  on the macOS 15 floor `SMAppService.daemon(plistName:)` registers a
+  LaunchDaemon bundled inside the application, with user approval and **no
+  installer package**. A PKG and an Installer certificate are required only by
+  deployment models that genuinely need one — managed/MDM rollout, or
+  provisioning before the application is first launched. So the missing
+  certificate blocks a *chosen* signed-PKG path (§106–§110), not the existence of
+  the Service or the placement of the executor, and the gate is which deployment
+  model to take. It stays open because no `APPLE_INSTALLER_*` secrets and no
+  installer certificate were found anywhere in the survey, so the installer path
+  carries real provisioning work. Not closed here.
 - **What supervises the subprocess?** MeedyaDL's `engine_runner.rs`,
-  `companion_supervisor.rs` and `queue_watchdog.rs` are the estate's most
-  developed shapes for stdio piping, idle watchdogs, soft-error detection and
-  stall escalation — but they are Rust, and none of them has ever driven rclone.
-  Whether CloudMapped reimplements that shape in Swift or designs fresh is not
-  decided here.
+  `companion_supervisor.rs` and `queue_watchdog.rs` are the most developed shapes
+  the survey found for stdio piping, idle watchdogs, soft-error detection
+  and stall escalation — but they are Rust, and in the revision read none of them
+  drives rclone. Whether CloudMapped reimplements that shape in Swift or designs
+  fresh is not decided here.

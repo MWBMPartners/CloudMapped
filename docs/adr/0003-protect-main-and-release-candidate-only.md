@@ -86,8 +86,12 @@ the point.
 
 **Departure from the brief's literal text.** The brief never mentions branch
 protection; it states the chain and expects it to be honoured. This ADR adds a
-mechanism the brief does not specify, and adds pull requests at the three
-promotion boundaries, which sits close to §196's prohibition. §196 forbids a PR
+mechanism the brief does not specify, and adds pull requests at **two** of the
+three promotion boundaries — `beta → release-candidate` and
+`release-candidate → main`, the two branches being protected. Promotion from
+`alpha` into `beta` needs no pull request, because `beta` is deliberately left
+writable; an earlier count of three gated boundaries here was wrong and is
+corrected. Even two sits close to §196's prohibition. §196 forbids a PR
 *per task* and stacked PRs; a PR at a promotion is neither. The intent — one
 working branch, coherent commits, no PR sprawl — is preserved intact.
 
@@ -95,8 +99,8 @@ working branch, coherent commits, no PR sprawl — is preserved intact.
 
 - Promotions to `release-candidate` and `main` now cost a pull request each,
   where before they were a `git merge` and a push. That is friction the brief did
-  not ask for, accepted at three points in the lifecycle rather than at every
-  task.
+  not ask for, accepted at two points in the lifecycle rather than at every task.
+  Promotion from `alpha` into `beta` is untouched and stays a merge and a push.
 - **Required status checks are not configured, so the PR gate is currently
   procedural rather than evidential.** No CI exists on this repository yet and no
   job names are stable, so there is nothing to require. Until checks are added, a
@@ -105,11 +109,20 @@ working branch, coherent commits, no PR sprawl — is preserved intact.
 - **When checks are added, the names are a trap.** Branch protection and
   repository rulesets are *additive* — configuring one does not replace the
   other, and the union of both applies — and a required check context must match
-  the workflow job's `name:` field **byte for byte**. A renamed job silently
-  becomes a check that never reports, and a PR that waits forever for it. The
-  estate survey flagged this specifically. Any required check must therefore be
-  added in the same change as the workflow that produces it, and both mechanisms
-  audited together rather than one assumed to be the only one in force.
+  the name the check run **actually emits**. That is not reliably the literal
+  `name:` in the workflow YAML: names can be expression-expanded at runtime, and
+  a reusable workflow reports under a caller/callee compound name rather than the
+  callee's own. An earlier draft of this ADR claimed a byte-for-byte match
+  against the job's `name:` field; that is corrected here, because acting on it
+  produces a required context that nothing ever reports and a PR that waits
+  forever for it. The way to get it right is to run the workflow once, inspect a
+  real check run, and copy the name it emitted — and to require a single stable
+  aggregate gate job that fans in on the rest, rather than pinning many
+  individual check names that each move when a job is renamed or a matrix
+  changes. The estate survey flagged this specifically. Any required check must
+  therefore be added in the same change as the workflow that produces it, and
+  both mechanisms audited together rather than one assumed to be the only one in
+  force.
 - **`enforce_admins` is false by choice, and it weakens the control.** It leaves
   the owner an emergency path when CI is wedged or a release must go out, but it
   also means the protection is a speed bump for exactly the account most able to
@@ -130,10 +143,17 @@ working branch, coherent commits, no PR sprawl — is preserved intact.
   main and master, the protection covers main and release-candidate. Neither is
   the other's mirror, and nobody should read one as evidence about the other.
 - Dependabot raises security PRs only against the default branch, which is
-  `main`; each such PR now needs its conversations resolved and a merge, so
-  automatic merging of security updates will not work unattended. The house
-  practice of a security-backport workflow onto `alpha`, `beta` and
-  `release-candidate` is unaffected.
+  `main`, and `target-branch` does not change that — reaching the channel
+  branches needs a separate backport mechanism, which the house practice of a
+  security-backport workflow onto `alpha`, `beta` and `release-candidate`
+  supplies. Each such PR now arrives on a protected branch, so it must be a pull
+  request with its conversations resolved before it can merge. That does not make
+  unattended merging impossible: with auto-merge enabled, a PR carrying no
+  unresolved threads merges on its own once its applicable requirements are met.
+  Whether a security update lands without a human therefore depends on repository
+  configuration and on which requirements are left unmet — an unresolved review
+  thread holds it open until someone resolves it. An earlier reading of this as
+  "automatic merging will not work" was too strong and is corrected.
 - The PR requirement is not a review process and must not be mistaken for one.
   §249's cross-LLM review — Codex reviewing real diffs, not summaries — remains
   the review. Protection only ensures there is something to review against.

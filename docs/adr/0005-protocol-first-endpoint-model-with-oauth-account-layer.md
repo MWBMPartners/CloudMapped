@@ -110,10 +110,17 @@ The rules that follow, and that reviews enforce:
   resolves to a `ProviderEndpoint` whose manifest declares multipart, ranges and
   provider-side copy; an SFTP host resolves to a `RemoteServerEndpoint`. Callers
   above the endpoint interface see one shape.
-- **Every remote endpoint carries exactly one `AccountConnection`, including
-  protocol endpoints.** An SFTP host with a user, a port and a key reference *is*
-  an account; refusing to call it one produces an optional field that every call
-  site must branch on. `LocalFilesystemEndpoint` is the only accountless case.
+- **Provisional: every remote endpoint carries exactly one `AccountConnection`,
+  including protocol endpoints.** This is the intended default, not a settled
+  invariant. An SFTP host with a user, a port and a key reference *is* an
+  account; refusing to call it one produces an optional field that every call
+  site must branch on, and under the default `LocalFilesystemEndpoint` is the
+  only accountless case. The unsettled exception is anonymous or
+  credential-less endpoints — §31's upload-only and read-only providers and
+  public share-link destinations — which may force the rule to admit an
+  accountless remote endpoint as well. Open question 7 holds that exception, and
+  until it is answered the exact cardinality rule is provisional: nothing should
+  be written to depend on the one-to-one relationship being absolute.
 - **Never a singleton.** Connections are keyed by UUID and enumerated per
   provider from the first line of schema, per §42. There is no `bunkrAccount`,
   no "the" Dropbox account, and no provider-name-keyed dictionary anywhere.
@@ -142,11 +149,17 @@ they read as choices rather than drift:
   made because §73 requires the account inside item identity and §42 requires
   multiplicity from day one. The brief is authoritative about intent; this is the
   smallest model that satisfies both sections.
-- **§6, §7 and §10 justify the endpoint model partly by MeedyaConverter's
-  advertised WebDAV support, which does not exist.** The survey found zero
-  matches for WebDAV, Bunkr or rclone in that repository. WebDAV therefore enters
-  this model as a §31 roadmap transport, not as an incumbent obligation, and the
-  module set justified by MeedyaConverter's real promises is S3 and SFTP.
+- **§6, §7 and §10 mention WebDAV, but none of them establishes an incumbent
+  WebDAV implementation to preserve.** §6 in particular names WebDAV only inside
+  a conditional example — "*if* MeedyaConverter advertises…" — which is an
+  illustration, not an assertion about shipped functionality. That is worth
+  stating plainly, because an earlier reading of this ADR cited §6 as evidence
+  that the application advertises WebDAV support, and it does not. The survey
+  found zero matches for WebDAV, Bunkr or rclone in the surveyed revision of
+  that repository, so the observed inventory contains no WebDAV. WebDAV
+  therefore enters this model as a §31 roadmap transport — new work rather than
+  a migration — and the module set justified by MeedyaConverter's real, shipped
+  capability is S3 and SFTP.
 - **§6 lists MeedyaManager among applications that already advertise cloud
   upload; it advertises the opposite in four separate documents.** The
   consumer-drive half of this model is therefore designed against a vocabulary,

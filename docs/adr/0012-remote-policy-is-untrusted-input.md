@@ -77,7 +77,9 @@ it is CloudMapped's to fix.
 
 **The policy client treats every response as untrusted input** — the same
 posture it would take toward a file downloaded from a stranger. Four rules make
-§147 structural rather than aspirational.
+§147 structural rather than aspirational. What follows is the design a policy
+client will be built to *if* one is built: whether CloudMapped consumes a live
+policy feed at all is **OG-2**, and none of this exists in code today.
 
 1. **Parse into a closed, strongly-typed schema that the client owns.** Every
    field is a declared type with a declared domain. Unknown fields are
@@ -85,16 +87,26 @@ posture it would take toward a file downloaded from a stranger. Four rules make
    logged into anything that feeds behaviour, not forwarded to a consumer.
    Unknown enumeration cases decode as `unknown` and resolve as unknown; they
    never decode as a new behaviour.
-2. **Enforce hard client-side bounds.** Every numeric that policy may influence
-   is clamped against a compiled floor and ceiling before it reaches
-   `ProviderPolicy`. A policy asking for four-gibibyte chunks or four thousand
-   concurrent connections is clamped, and the clamp is recorded as a policy
-   anomaly rather than silently obeyed.
-3. **Fail closed to last-known-good, then to compiled defaults.** Malformed,
-   unparsable, unreachable or out-of-bounds input resolves to the cached
-   last-known-good snapshot (§148); with no cache, to the compiled conservative
-   defaults, which are §38's tier 4. Never to an unbounded allow, and never to a
-   hard stop that a network outage can trigger.
+2. **Enforce hard client-side bounds, and treat a breach as invalidating.** Every
+   numeric that policy may influence is checked against a compiled floor and
+   ceiling before it reaches `ProviderPolicy`. A value outside that range is
+   **not clamped into range and applied** — it invalidates the entire snapshot,
+   which is then discarded under rule 3, and the rejection is recorded as a
+   policy anomaly. (An earlier formulation of this rule clamped the offending
+   value and carried on, which contradicted rule 3; whole-snapshot rejection is
+   the single treatment that applies.) A policy asking for four-gibibyte chunks
+   or four thousand concurrent connections is not a document with one bad field
+   in it — it is a document whose integrity is in doubt, and applying the rest of
+   it would put CloudMapped in a configuration nobody authored, designed or
+   tested: half a policy the operator did not write and half a fallback the
+   project did not choose. Rejecting the whole snapshot is the only treatment
+   that keeps the resulting state one somebody has actually reasoned about.
+3. **Fail closed to last-known-good, then to compiled defaults.** Any snapshot
+   that is malformed, unparsable, unreachable, or invalidated by rule 2 is
+   discarded whole — no field of it is applied — and the effective policy
+   resolves to the cached last-known-good snapshot (§148); with no cache, to the
+   compiled conservative defaults, which are §38's tier 4. Never to an unbounded
+   allow, and never to a hard stop that a network outage can trigger.
 4. **Policy can only narrow.** `RemotePolicy` contributes a deny or an unknown
    to §36's intersection and has **no vocabulary for allow**: there is no field
    whose presence turns on anything that `ProviderCapability ∩
@@ -127,11 +139,16 @@ survey.
   one.** Policy is a constraint feed. Nothing in CloudMapped is *controlled* by
   it; things are only *forbidden* by it. The intent — central operational
   override — is honoured within the narrow-only rule.
-- **§148 says "cache validated remote policy". CloudMapped caches
+- **§148 says "cache validated remote policy". The design proposed here caches
   last-known-good policy and does not claim it is validated**, because no
   signature covers any app-facing response today and the branch's signature
-  authenticates the channel, not the author. The caching half is implemented
-  now; the validation half is **OG-2**, named and left open.
+  authenticates the channel, not the author. Nothing here is implemented:
+  **there is no product code in this repository at all** — an earlier draft of
+  this ADR said the caching half was "implemented now", which was simply untrue.
+  Both halves are proposed and both wait on **OG-2**, which asks whether an
+  unsigned snapshot is an acceptable thing to cache and indeed whether remote
+  policy ships in version 1 at all. This ADR neither answers that nor
+  pre-empts it.
 - **§121's chain — intAppsAPI → Update Policy → Update Manager → transport — is
   not built as drawn.** The Update Policy object does not exist, the endpoint's
   only computation is a SemVer comparison, and nothing signs `update_url`, which
@@ -164,7 +181,11 @@ survey.
   that surfaces. Worse, schema evolution becomes a client-release problem: a new
   policy field is inert until a build that knows it has shipped, so the policy
   plane is only ever as current as the *oldest installed version*. That is the
-  opposite of what an emergency control plane is for.
+  opposite of what an emergency control plane is for. Whole-snapshot rejection
+  sharpens this: one out-of-range number in an otherwise good document costs the
+  fleet the whole document, and those installations quietly hold their previous
+  policy while the console shows the new one. That brittleness is accepted as
+  the price of never running a configuration nobody designed.
 - **The kill switch is weaker than §145 implies, deliberately.** Narrow-only
   means policy can stop a provider; it cannot repair one, cannot roll a client
   back, cannot instruct a purge or a forced re-authentication. §147 forbids
@@ -188,9 +209,12 @@ survey.
   misleading notice string — bounded, but real, and a user can still be socially
   engineered by text that appears to come from MWBM. This bounds the damage from
   **OG-2**; it does not resolve it.
-- **Two of the four capability layers now behave differently under failure.**
-  `UserEntitlement` caches a signed snapshot (§144); `RemotePolicy` caches an
-  unsigned one. Anyone reading the intersection has to be told why, every time.
+- **Two of the four capability layers would behave differently under failure.**
+  `UserEntitlement` is designed to cache a signed snapshot (§144); `RemotePolicy`
+  would cache an unsigned one. Anyone reading the intersection has to be told
+  why, every time. Whether that asymmetry is acceptable is precisely what
+  **OG-2** asks, so it is stated as a cost of the proposed design rather than as
+  a settled property.
 - **Locally-derived provider health will disagree with what an operator believes
   they published**, for as long as OG-2 stands and §149's states have no wire
   representation. Support conversations will have to reconcile the two.
@@ -208,6 +232,10 @@ survey.
   does it require the asymmetric signature over a versioned envelope that nobody
   has planned? This ADR fixes how policy is *treated* once it arrives. It does
   not decide whether policy arrives at all, and it does not close the gate.
+  Until OG-2 is settled by the owner, any executable scaffolding written for
+  this area runs against compiled-in defaults or local test fixtures — never
+  against a live policy feed — so that no build acquires a dependency on an
+  answer the project has not been given.
 - **OG-3 — the §38 tier-3 override schema.** If limits ride in `metadata_json`,
   CloudMapped invents and enforces the entire schema client-side with no
   server-side rejection. Who defines it, and is that acceptable given that
@@ -216,7 +244,7 @@ survey.
 - **OG-1 — the Sparkle appcast URL.** §121 routes update policy through
   intAppsAPI, and nothing signs `update_url` there. Which URL the updater trusts,
   and how a release is signed, is decided in the updater work, not here.
-- **How is a policy anomaly surfaced, and to whom?** Clamped values and ignored
+- **How is a policy anomaly surfaced, and to whom?** Rejected snapshots and ignored
   fields are recorded, but whether they reach a diagnostics bundle, telemetry or
   only a local log is undesigned. §83 requires CloudMapped to answer *why did
   this happen*, which suggests a user-visible reason string at minimum. Not
