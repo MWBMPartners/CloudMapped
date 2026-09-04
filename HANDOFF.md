@@ -49,12 +49,13 @@ All are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
 
 Proprietary licence, SDK deferred · protect `main`+`release-candidate` only ·
 Integration SDK lives here not in MeedyaSuite-core (§207 over §16) ·
-protocol-first endpoints + OAuth layer · XcodeGen (SwiftPM cannot build
-app-extension targets) · macOS 15 floor · sandboxed File Provider, rclone only
+protocol-first endpoints + OAuth layer · XcodeGen chosen (SwiftPM has no
+app-extension target type, so an Xcode project is required) · macOS 15 floor · sandboxed File Provider, rclone only
 in the Direct-build service · ADRs at `docs/adr/NNNN-slug.md`.
 
 ## Watch out
 
 - Pass `branch=working/<name>` to **every** dev-team skill or §195 is violated.
-- §44 File Provider has **zero precedent** in the estate — highest risk item.
+- §44 File Provider: **nothing found to reuse** in any surveyed repository —
+  highest-risk item in the brief.
 - Never describe unbuilt things as built. There is no product code yet.
