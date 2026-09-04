@@ -201,9 +201,19 @@ Two cross-LLM reviews under §249: **R-001 complete** — 14 findings, 12 confir
 against real code and fixed, 2 areas confirmed clean. R-002 of the ADR set is
 running. Dispositions in `.openai/REVIEW_LOG.md`.
 
-Still open in Foundation: the XcodeGen skeleton, the §230 types, MockProvider,
-the Runtime/Core boundary and its CI gate, persistence, the transfer journal,
-secret scanning, and the Wiki decision. All are GitHub issues.
+Product code has now started, and the platform builds and tests green in CI on
+`macos-15` targeting `arm64-apple-macosx15.0` — so the D-006 floor is honoured
+in fact, not just declared. Landed: the §36 capability intersection with all
+four of its rules tested, the §65 fourteen-state transfer journal with its
+structural invariants pinned, and §13's independent version axes. **23 tests,
+0 failures.** ADR-0013's boundary is now a real CI gate: `swift build` compiles
+the platform with no application target present, and a structural guard beside
+it was negative-tested.
+
+Still open in Foundation: the XcodeGen skeleton (blocked locally — XcodeGen is
+not installed), the remaining §230 types, MockProvider, persistence, secret
+scanning, the security backport workflow, and the Wiki decision. All are GitHub
+issues.
 
 ---
 
@@ -264,6 +274,15 @@ Settled inputs: bundle identifier prefix `ltd.mwbmpartners.cloudmapped`
 | 2026-09-04 | `working/foundation` | `0217407` | Original brief preserved verbatim per §184 with sha256, in `.claude/` and `.openai/`. |
 | 2026-09-04 | `working/foundation` | `c041540` | `.gitignore` hardened per §204 — build products, secrets, signing material, runtime databases, diagnostics, partial transfer state. |
 | 2026-09-04 | `working/foundation` | `ebdbb69` | `.dev-team/config.yml` — run base pinned to `alpha`, push guard forced on, every value cited to a brief section. |
+| 2026-09-04 | `working/foundation` | `9955123` | `PROJECT.md` living plan with D-001…D-008 and OG-1…OG-9. |
+| 2026-09-04 | `working/foundation` | `45119a9` | Codex review R-001 applied — 12 confirmed defects fixed. |
+| 2026-09-04 | `working/foundation` | `792460d` | `governance` CI: §185 plan-immutability gate, SHA-only action pins. |
+| 2026-09-05 | `working/foundation` | `18f13bc` | The §188 documentation set — 25 documents. |
+| 2026-09-05 | `working/foundation` | `53199ed` | Thirteen ADRs (§189), a new convention for the estate. |
+| 2026-09-05 | `working/foundation` | `aa7a2a4` | Codex review R-002 applied — 23 findings, three of them platform errors. |
+| 2026-09-05 | `working/foundation` | `ee612cf` | R-002 corrections swept through the whole documentation set. |
+| 2026-09-05 | `working/foundation` | `006f1f3` | §36 capability intersection + the ADR-0013 CI boundary gate. |
+| 2026-09-05 | `working/foundation` | `8a54dc7` | §65 transfer journal state machine, 23 tests green. |
 
 ---
 
