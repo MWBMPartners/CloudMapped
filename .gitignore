@@ -60,3 +60,68 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CloudMapped — §204
+# Ignore precisely. Do NOT broadly ignore useful source.
+# ─────────────────────────────────────────────────────────────────────────────
+
+## Xcode build products & derived state
+DerivedData/
+build/
+*.moved-aside
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+
+## Swift Package Manager
+.swiftpm/xcode/package.xcworkspace/xcuserdata/
+
+## Caches
+.cache/
+*.tmp
+
+## Secrets, signing credentials and API tokens — never commit
+.env
+.env.*
+!.env.example
+secrets/
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.pem
+*.key
+!**/testdata/**/*.pem
+!**/testdata/**/*.key
+AuthKey_*.p8
+ExportOptions.plist
+Local.xcconfig
+*.local.xcconfig
+
+## Local databases and test fixtures generated at runtime
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+!**/testdata/**/*.sqlite
+
+## Diagnostics, logs and crash reports
+*.log
+logs/
+diagnostics/
+*.crash
+*.ips
+
+## Temporary transfer state (§65, §168)
+*.part
+*.partial
+*.cloudmapped-tmp
+.cloudmapped/tmp/
+
+## macOS
+.DS_Store
