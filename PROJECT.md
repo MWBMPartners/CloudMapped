@@ -82,13 +82,17 @@ that **contradict the brief** and therefore bind this project:
   symmetric HMAC with a key that ships inside the binary — it authenticates the
   channel, not the policy author, so §148's "validated policy" is not currently
   satisfiable. → **open gate OG-2.**
-- **§44 (File Provider) has zero precedent in the estate** and is the single
-  highest-risk item in the brief. Everything else Apple-native is well-trodden:
-  CloudMapped is the fourth Swift/SwiftUI macOS codebase and there is a proven
-  Developer ID → hardened runtime → notarytool → stapler → DMG pipeline to lift.
-- **SwiftPM cannot build app-extension targets.** §229's flat `App/` +
-  `FileProviderExtension/` layout is therefore unbuildable as pure SwiftPM.
-  → **Decision D-005.**
+- **§44 (File Provider) has no precedent in any surveyed repository**, and is
+  the single highest-risk item in the brief. (Scoped claim: the survey covered
+  specific repositories at specific revisions. It cannot establish that nobody
+  in the organisation has *ever* shipped one — only that nothing was found to
+  reuse.) Everything else Apple-native is well-trodden: CloudMapped would be the
+  **fifth** Swift/SwiftUI macOS codebase, after MeedyaConverter, `iHymns/appApple`,
+  MAChiver and `MeedyaManager/macos`, and there is a proven Developer ID →
+  hardened runtime → notarytool → stapler → DMG pipeline to lift.
+- **SwiftPM has no app-extension target type**, so the File Provider extension
+  §44 requires cannot be produced by SwiftPM alone. An Xcode project is needed;
+  XcodeGen is the *chosen* way to produce one. → **Decision D-005.**
 - **§189 (ADRs) has no house precedent** — zero ADR files across five sibling
   repos — and the dev-team plugin never writes them. CloudMapped sets the
   convention itself. → **Decision D-008.**
@@ -145,7 +149,11 @@ Observed across the estate and expected here:
   `WHY THIS EXISTS` (citing issues) and `HISTORY`; explicit `permissions:` and
   `concurrency:`; **actions pinned by commit SHA**.
 - **Dependabot** — each ecosystem declared four times, once per `target-branch`,
-  because GitHub raises security PRs only against the default branch.
+  so routine **version** updates reach `alpha`, `beta` and `release-candidate`
+  and not only `main`. **This does not solve security advisories:** Dependabot
+  raises *security* PRs only against the default branch, and `target-branch`
+  does not change that. Getting a security fix onto the channel branches needs a
+  separate **backport** mechanism. Corrected after Codex review conflated the two.
 
 ---
 
@@ -173,15 +181,29 @@ Tracking §233–§245. Only Foundation is in flight.
 
 *(overwritten on every update, never appended)*
 
-**2026-09-04.** Foundation in progress on `working/foundation`. §259 steps 1–10
-complete: repository inspected, brief preserved verbatim in `.claude/` and
-`.openai/` with checksum, branches/Issues/Milestones/Wiki/CI all inspected (all
-empty), agent directories established. `.gitignore` hardened per §204 and
-`.dev-team/config.yml` committed to stop dev-team runs targeting `main`.
-Grounding survey of nine sibling repos complete. Eight owner decisions taken
-(D-001…D-008). Documentation set, ADRs, CI and GitHub project state are the
-work in flight. No product code written yet, deliberately — §232 requires the
-documentation baseline first and §259 puts deep provider work last.
+**2026-09-05.** Foundation substantially complete on `working/foundation`,
+pushed, **CI green on first run**. No product code written yet, deliberately —
+§232 requires the documentation baseline first and §259 puts deep provider work
+last.
+
+§259 steps 1–17 are done or in hand. Landed: the brief preserved verbatim in
+`.claude/` and `.openai/` with checksums *and a CI gate that enforces §185
+immutability*; `.gitignore` hardened per §204; `.dev-team/config.yml` pinning
+the plugin's run base to `alpha`; this living plan; the §188/§232 documentation
+set; thirteen ADRs establishing a convention no sibling repository has; the
+`.claude/` agent context set; a `governance` workflow with plan-integrity and
+SHA-only action-pin gates, both negative-tested; four-tier Dependabot; issue and
+PR templates; and the GitHub state — 44 labels, 13 milestones mapping §233–§245,
+53 issues including one per open gate, Project #15, and branch protection on
+`main` and `release-candidate`.
+
+Two cross-LLM reviews under §249: **R-001 complete** — 14 findings, 12 confirmed
+against real code and fixed, 2 areas confirmed clean. R-002 of the ADR set is
+running. Dispositions in `.openai/REVIEW_LOG.md`.
+
+Still open in Foundation: the XcodeGen skeleton, the §230 types, MockProvider,
+the Runtime/Core boundary and its CI gate, persistence, the transfer journal,
+secret scanning, and the Wiki decision. All are GitHub issues.
 
 ---
 
@@ -189,14 +211,14 @@ documentation baseline first and §259 puts deep provider work last.
 
 | ID | Date | Decision | Options considered | Reason | Revisit if |
 |---|---|---|---|---|---|
-| **D-001** | 2026-09-04 | **Licence: proprietary.** © 2026 CloudMapped / MWBM Partners Ltd, all rights reserved. `LICENSING.md` carries the position and the third-party table (iHymns house shape); `LICENSE.md` and `THIRD_PARTY_NOTICES.md` also present per §183. | Permissive MIT throughout; proprietary product + MIT SDK now. | §140–§144 plan paid tiers, entitlements and Business seats; a permissive licence on the product contradicts that. The **Runtime/Integration SDK licence is deliberately deferred** — it is a commercial decision (§258). | The SDK is opened to third parties, or CloudMapped is spun out. |
-| **D-002** | 2026-09-04 | **Branch protection on `main` and `release-candidate`** — require a PR, block force-push and deletion. `alpha` and `beta` stay writable. | All four branches; main only; none. | The plugin's Bash guard is self-described best-effort string matching; server-side protection is the real safeguard. Protecting alpha/beta too would put a PR in front of every step of the §197 loop during Foundation. | Foundation completes and the promotion cadence settles. |
-| **D-003** | 2026-09-04 | **The Meedya connector lives in CloudMapped's own `IntegrationSDK/`**, not as a `meedya-cloudmapped` crate inside MeedyaSuite-core. | Pure-data type crate in core + SDK here; follow §16 literally. | This is what **§207** actually mandates — CloudMapped Technology ← Integration Contract ← MeedyaSuite-core Connector. §16's placement would break core's "results not side effects" and "no app-specific logic" principles, be the first crate named after a sibling product, enter both real consumers' graphs via `features = ["full"]`, and still reach no Swift app. | Core grows real Swift bindings and a release process, making it a viable distribution channel. |
-| **D-004** | 2026-09-04 | **Endpoint model is protocol-first with an OAuth account layer on top.** | Protocol-first only; provider-first/OAuth-sync only. | The two integration targets speak different vocabularies — MeedyaConverter is protocol-first (S3 bucket, SFTP host) and is the only one actually shipping; MeedyaManager's UI is consumer-OAuth-sync. Covering both keeps §36's capability-intersection model intact and avoids making the shipping use case second-class. | A third consumer arrives whose model fits neither. |
-| **D-005** | 2026-09-04 | **Build with XcodeGen** — `project.yml` in git, generated `.xcodeproj` gitignored. | Pure SwiftPM as MeedyaConverter uses. | **SwiftPM cannot build app-extension targets**, and §44 requires a File Provider extension. This is forced, not preferred. Precedent exists at `iHymns/appApple/project.yml` and `MAChiver/project.yml`. | Apple ships SwiftPM support for app-extension targets. |
-| **D-006** | 2026-09-04 | **macOS 15 deployment floor.** Liquid Glass adopted behind `#available(macOS 26, *)`. | macOS 26 floor; macOS 14 floor. | Matches MeedyaConverter and MeedyaManager, the two apps CloudMapped integrates with (§6, §209), while giving a mature replicated File Provider surface. §52 warns against hard-coding today's design language, which availability-gating respects. | The File Provider capabilities needed prove to be macOS 26-only. |
-| **D-007** | 2026-09-04 | **Sandboxed File Provider extension that never spawns a subprocess; native Swift executors as the default everywhere; rclone permitted only inside the background Transfer Service, in Direct-distribution builds.** | Two distribution targets (MAChiver-style); Direct-only; drop rclone entirely. | **Corrected after independent Codex review** — App Sandbox does *not* categorically forbid child processes: a bundled helper signed with `com.apple.security.inherit` runs under the parent's sandbox. The real constraints are narrower and still decisive. (a) An inherited-sandbox child gets **no broader file access than its parent**, so an rclone child could not reach arbitrary user paths anyway. (b) Library validation and unsigned-executable-memory restrictions bite for third-party binaries — precisely why MeedyaConverter's Direct entitlements relax `cs.disable-library-validation` and friends, and why its App Store variant cannot ship one at all. (c) A File Provider extension is an **app extension**: a tighter sandbox with a short, system-managed lifecycle that is a poor host for supervising a long-running transfer subprocess. §106 already splits the session agent from the background service, so the subprocess boundary lands on an existing seam. Preserves §128's sandbox preference *and* §100's rclone option, and §27 means host apps never learn which executor ran. | App Store distribution becomes a requirement, forcing the two-target split. |
-| **D-008** | 2026-09-04 | **ADRs at `docs/adr/NNNN-slug.md`, superseded never deleted** (§189). CloudMapped sets this convention for the estate. | Decision-log-only, as every sibling does. | §189 mandates ADRs and §1 requires superseding them for significant decisions; no sibling has any and the plugin writes none, so the convention must be created here. The `## Decision log` above stays as the index; ADRs carry the reasoning. | The estate standardises on something else. |
+| **[D-001](docs/adr/0002-proprietary-licence-with-sdk-licence-deferred.md)** | 2026-09-04 | **Licence: proprietary.** © 2026 CloudMapped / MWBM Partners Ltd, all rights reserved. `LICENSING.md` carries the position and the third-party table (iHymns house shape); `LICENSE.md` and `THIRD_PARTY_NOTICES.md` also present per §183. | Permissive MIT throughout; proprietary product + MIT SDK now. | §140–§144 plan paid tiers, entitlements and Business seats; a permissive licence on the product contradicts that. The **Runtime/Integration SDK licence is deliberately deferred** — it is a commercial decision (§258). | The SDK is opened to third parties, or CloudMapped is spun out. |
+| **[D-002](docs/adr/0003-protect-main-and-release-candidate-only.md)** | 2026-09-04 | **Branch protection on `main` and `release-candidate`** — require a PR, block force-push and deletion. `alpha` and `beta` stay writable. | All four branches; main only; none. | The plugin's Bash guard is self-described best-effort string matching; server-side protection is the real safeguard. Protecting alpha/beta too would put a PR in front of every step of the §197 loop during Foundation. | Foundation completes and the promotion cadence settles. |
+| **[D-003](docs/adr/0004-integration-sdk-lives-in-cloudmapped.md)** | 2026-09-04 | **The Meedya connector lives in CloudMapped's own `IntegrationSDK/`**, not as a `meedya-cloudmapped` crate inside MeedyaSuite-core. | Pure-data type crate in core + SDK here; follow §16 literally. | This is what **§207** actually mandates — CloudMapped Technology ← Integration Contract ← MeedyaSuite-core Connector. §16's placement would break core's "results not side effects" and "no app-specific logic" principles, be the first crate named after a sibling product, enter both real consumers' graphs via `features = ["full"]`, and still reach no Swift app. | Core grows real Swift bindings and a release process, making it a viable distribution channel. |
+| **[D-004](docs/adr/0005-protocol-first-endpoint-model-with-oauth-account-layer.md)** | 2026-09-04 | **Endpoint model is protocol-first with an OAuth account layer on top.** | Protocol-first only; provider-first/OAuth-sync only. | The two integration targets speak different vocabularies — MeedyaConverter is protocol-first (S3 bucket, SFTP host) and is the only one actually shipping; MeedyaManager's UI is consumer-OAuth-sync. Covering both keeps §36's capability-intersection model intact and avoids making the shipping use case second-class. | A third consumer arrives whose model fits neither. |
+| **[D-005](docs/adr/0006-generate-the-xcode-project-with-xcodegen.md)** | 2026-09-04 | **Build with XcodeGen** — `project.yml` in git, generated `.xcodeproj` gitignored. | Pure SwiftPM as MeedyaConverter uses; a hand-maintained `.xcodeproj`. | **Corrected after Codex review.** SwiftPM has no app-extension target type, so the §44 File Provider extension cannot come from SwiftPM alone — that part *is* forced. What is *chosen* is XcodeGen rather than a hand-maintained `.xcodeproj`: it moves merge conflicts from `.pbxproj` (notoriously unmergeable) to a reviewable YAML file, and keeps target, entitlement and signing configuration in one declarative place. Precedent at `iHymns/appApple/project.yml` and `MAChiver/project.yml`. Note directory layout does *not* determine target type — §229's flat layout is fine under an Xcode project. | Apple ships SwiftPM support for app-extension targets. |
+| **[D-006](docs/adr/0007-macos-15-deployment-floor.md)** | 2026-09-04 | **macOS 15 deployment floor.** Liquid Glass adopted behind `#available(macOS 26, *)`. | macOS 26 floor; macOS 14 floor. | Matches MeedyaConverter and MeedyaManager, the two apps CloudMapped integrates with (§6, §209), while giving a mature replicated File Provider surface. §52 warns against hard-coding today's design language, which availability-gating respects. | The File Provider capabilities needed prove to be macOS 26-only. |
+| **[D-007](docs/adr/0008-subprocess-boundary-and-sandboxing.md)** | 2026-09-04 | **Sandboxed File Provider extension that never spawns a subprocess; native Swift executors as the default everywhere; rclone permitted only inside the background Transfer Service, in Direct-distribution builds.** | Two distribution targets (MAChiver-style); Direct-only; drop rclone entirely. | **Corrected twice after independent Codex review; the decision held, the reasoning did not.** App Sandbox does *not* categorically forbid child processes — a bundled helper signed with `com.apple.security.inherit` runs under the parent's sandbox. Nor does library validation prohibit *launching* a third-party executable: it governs the libraries and frameworks loaded **into** a process, so third-party provenance alone requires no entitlement exception, and a sibling's relaxed entitlements evidence its configuration rather than a general necessity. What actually binds: (a) sandbox inheritance transfers the parent's **static** entitlements, *not* the dynamic access it acquired at runtime — security-scoped bookmarks and user-selected grants must be handed over explicitly, so giving a subprocess sight of the right files is real engineering, not a free consequence of inheriting; (b) any entitlement exception must be justified per-helper against what that helper actually loads, which is a recurring review burden on every executor upgrade; (c) a File Provider extension is an **app extension** — a tighter sandbox with a short, system-managed lifecycle, a poor host for supervising a long-running transfer subprocess; (d) App Store review separately restricts shipping and executing bundled executables. §106 already splits the session agent from the background service, so the boundary lands on an existing seam. Preserves §128's sandbox preference *and* §100's rclone option, and §27 means host apps never learn which executor ran. | App Store distribution becomes a requirement, forcing the two-target split. |
+| **[D-008](docs/adr/0001-record-architecture-decisions-in-adrs.md)** | 2026-09-04 | **ADRs at `docs/adr/NNNN-slug.md`, superseded never deleted** (§189). CloudMapped sets this convention for the estate. | Decision-log-only, as every sibling does. | §189 mandates ADRs and §1 requires superseding them for significant decisions; no sibling has any and the plugin writes none, so the convention must be created here. The `## Decision log` above stays as the index; ADRs carry the reasoning. | The estate standardises on something else. |
 
 ### Deliberate divergences from house convention
 
@@ -220,10 +242,10 @@ Carrying §258's list plus gates the survey exposed. **Do not guess these.**
 
 | ID | Gate | Why it is blocked | Blocks |
 |---|---|---|---|
-| **OG-1** | Sparkle appcast `SUFeedURL` | **Reworded after Codex review** — not literally irreversible (Sparkle supports a runtime feed override, and a later signed release can change the default), but it is only changeable *through the update path itself*. Any already-installed copy that cannot reach its original feed can never be updated again, so the first published URL must stay reachable effectively forever. `update.mwbm.io` is specified in MeedyaConverter's design but not stood up: no Worker, no Ed25519 keypair, no DNS. | Updater work (§119–§123) |
+| **OG-1** | Sparkle appcast `SUFeedURL` | **Reworded twice after Codex review.** Not irreversible: Sparkle supports a runtime feed override, a later signed release can change the default, and manual reinstallation always remains possible. The accurate warning is narrower — an installed copy that has *no* working fallback or migration mechanism and whose original feed goes dark loses **automatic** updates, and reaching it again then depends on the user taking manual action. That is bad enough for a security-update path to be worth getting right first time. Ship a feed URL you are willing to keep serving, or a redirect for, indefinitely. `update.mwbm.io` is specified in MeedyaConverter's design but not stood up: no Worker, no Ed25519 keypair, no DNS. | Updater work (§119–§123) |
 | **OG-2** | intAppsAPI sequencing | The capabilities §145–§148 need exist only on an unmerged 64-commit branch with no PR, which also moves the production hostname. Baking `api.mwbmpartners.ltd` bakes in a soon-dead host. | Remote policy (§145–§148) |
 | **OG-3** | §38 tier-3 limit-override schema | The only vehicle is an unschema'd `metadata_json` blob. Interpreting it as instructions is precisely the command channel §147 forbids. | Limit precedence (§37–§39) |
-| **OG-4** | PKG + Developer ID Installer certificate | No `APPLE_INSTALLER_*` secrets and no installer certificate exist org-wide; MeedyaConverter removed its `.pkg` path for this reason. Needed only if the Service installs a LaunchDaemon. | Service install (§106–§110) |
+| **OG-4** | Service deployment model — bundled registration vs signed installer | **Substantially narrowed after Codex review.** The earlier framing ("a LaunchDaemon requires a PKG") was wrong: on the macOS 15 floor, `SMAppService.daemon(plistName:)` registers a LaunchDaemon bundled inside the app, with user approval and **no installer package at all**. A PKG and a Developer ID **Installer** certificate are needed only for deployment models that genuinely require one — managed/MDM rollout, or provisioning before the app is ever launched. So the gate is *which deployment model*, not *whether a daemon is possible*. It remains open because no `APPLE_INSTALLER_*` secrets and no installer certificate exist in the organisation, and MeedyaConverter removed its `.pkg` path for that reason — so choosing the installer path incurs real provisioning work. | Service install (§106–§110), only on the installer path |
 | **OG-5** | Bunkr scope and ToS position | Zero occurrences anywhere in the estate. §40 forbids CAPTCHA/Cloudflare circumvention and inactivity-policy evasion; the legal position needs assessing before implementation. | Bunkr provider (§40–§41) |
 | **OG-6** | App Group identifier shared with MeedyaConverter | Case-sensitive at codesign time, and the estate already has two bundle IDs differing only by case. Must be agreed with that repo before either side signs. | Cross-app state (§23–§25) |
 | **OG-7** | Apple Developer Team ID | Not yet supplied. Does not block scaffolding; blocks any real signing or notarisation. | Signing (§128) |

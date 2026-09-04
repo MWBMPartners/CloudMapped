@@ -36,9 +36,11 @@ docs/adr/NNNN-kebab-case-slug.md
 ```
 
 - **Numbers are permanent and never reused**, including for abandoned drafts.
-- **Status** is one of `Proposed`, `Accepted`, `Superseded by ADR-NNNN`,
-  `Deprecated`. A `Rejected` decision worth remembering is recorded too — the
-  reasoning is the point, not the outcome.
+- **Status** is one of `Proposed`, `Accepted`, `Rejected`,
+  `Superseded by ADR-NNNN`, or `Deprecated`. `Rejected` is deliberately in the
+  list: an option that was considered and turned down is worth an ADR when the
+  reasoning would otherwise be re-litigated, because the reasoning is the point,
+  not the outcome.
 - **ADRs are never deleted and never rewritten to match a later decision.**
   §189 says supersede, not erase. To change a decision, write a new ADR and set
   the old one's status to `Superseded by ADR-NNNN`, with a link. The old file
@@ -51,8 +53,15 @@ docs/adr/NNNN-kebab-case-slug.md
   guessing. A gate is never closed by an ADR written on the project's own
   authority.
 
-`PROJECT.md ## Decision log` remains the index: one row per decision, linking to
-its ADR. The log says *what* was decided; the ADR says *why*, and what it costs.
+`PROJECT.md ## Decision log` indexes decisions the **owner** took: one row per
+`D-NNN`, linking to its ADR. The log says *what* was decided; the ADR says *why*,
+and what it costs.
+
+Not every ADR has a `D-NNN` row. Decisions derived directly from the brief —
+where the project is recording an architectural consequence rather than choosing
+between options put to the owner — are indexed only in
+[`docs/adr/README.md`](README.md) and carry no Decision ID. Both indexes are
+maintained; neither is optional.
 
 ## Consequences
 

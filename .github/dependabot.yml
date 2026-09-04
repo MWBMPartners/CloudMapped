@@ -7,15 +7,29 @@
 #   Keep dependencies current on EVERY channel branch, not just the default.
 #
 # WHY THIS EXISTS
-#   GitHub raises Dependabot security PRs only against the repository's
-#   DEFAULT branch. CloudMapped's default is `main`, but §194 makes `main`
-#   the last tier of a promotion chain — development happens on `alpha`.
-#   Left at the default, a security fix would land on `main` and silently
-#   never reach the branch anyone is actually working on.
+#   §218 sets the dependency update policy; §219 covers supply chain.
 #
-#   The house answer, used in SIGNula.id and WebMS-Intra, is to declare each
-#   ecosystem once per `target-branch`, covering all four tiers. §218 sets
-#   the dependency update policy; §219 covers supply chain.
+#   Two DIFFERENT mechanisms are easy to conflate, and this file only
+#   addresses one of them. Corrected after an independent review pointed
+#   out the distinction:
+#
+#     VERSION updates (this file). Dependabot raises routine upgrade PRs
+#     against whichever branch each `updates:` block names in
+#     `target-branch`. Declaring the ecosystem four times is what keeps
+#     `alpha`, `beta` and `release-candidate` current, rather than only
+#     `main` — which matters because §194 makes `main` the LAST tier of a
+#     promotion chain, while development actually happens on `alpha`.
+#
+#     SECURITY updates. Dependabot raises these ONLY against the
+#     repository's default branch, and `target-branch` does NOT change
+#     that. Adding entries here does not cause security advisories to be
+#     raised on the other tiers. Getting a security fix onto the channel
+#     branches requires a separate BACKPORT mechanism — cherry-picking from
+#     the default branch — which is the universal house practice and is
+#     tracked as its own issue.
+#
+#   In short: this file keeps four branches up to date routinely. It does
+#   not, and cannot, solve the security-advisory default-branch limitation.
 #
 # HISTORY
 #   Only `github-actions` is declared today because the repository has no
