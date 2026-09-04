@@ -46,6 +46,23 @@ a stale memory is worse than none.
   case**. App Groups and keychain groups are case-sensitive at codesign time.
   CloudMapped uses `ltd.mwbmpartners.cloudmapped`.
 
+## Toolchain
+
+- **`xcode-select` points at CommandLineTools, but Xcode 26.6 IS installed** at
+  `/Applications/Xcode.app`. With CLT active, `swift build` works but **neither
+  `XCTest` nor `Testing` resolves**, so no test can compile — a confusing
+  failure that looks like a package problem and is not.
+  **Fix without sudo:** prefix commands with
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+  Permanently: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
+  Verified: under `DEVELOPER_DIR` the package builds and 3 tests pass.
+- **XcodeGen is NOT installed** (`brew install xcodegen`). `project.yml` can be
+  written and reviewed, but the `.xcodeproj` cannot be generated or built here
+  until it is. Anything written for the app or extension targets is therefore
+  **unverified** until then, and should say so.
+- Swift 6.3.3; the machine runs macOS 26.6, well above the macOS 15 floor
+  (D-006) — so a macOS 15 target builds, but nothing here proves it *runs* on 15.
+
 ## The estate
 
 - **MeedyaSuite-core has zero storage or cloud code.** Its `providers` module is
