@@ -144,3 +144,6 @@ ExportOptions.local.plist
 
 ## macOS
 .DS_Store
+
+## Swift Package Manager build output
+/.build/
