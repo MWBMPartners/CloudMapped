@@ -1,11 +1,11 @@
 # CloudMapped — handoff
 
-**Updated:** 2026-09-05 · **Branch:** `working/foundation` (tracks `origin/alpha`)
+**Updated:** 2026-09-05 · **Branch:** `working/foundation` (tracks `origin/alpha`, pushed, CI green)
 
 **Goal:** Foundation stage (§233) — governance, documentation, ADRs, CI and
 GitHub state, before any product code. §259 puts deep provider work last.
 
-**Status:** Foundation largely complete locally. **Nothing pushed yet.**
+**Status:** Foundation documentation and governance complete. Pushed; CI green.
 
 ## Done
 
@@ -16,7 +16,7 @@ GitHub state, before any product code. §259 puts deep provider work last.
   directly and bypassed §194.
 - **`PROJECT.md`** — living plan (§186) with decisions D-001…D-008 and open
   gates OG-1…OG-9.
-- **Docs** — 23+ of the §188 set in `docs/`, grounded in a verified 9-agent
+- **Docs** — all 25 of the §188 set in `docs/`, grounded in a verified 9-agent
   survey of the sibling estate rather than the brief's assumptions.
 - **ADRs** — 13 records in `docs/adr/` (§189). New convention for the estate.
 - **`.claude/`** — `CLAUDE.md`, `MEMORY.md`, standing directives and tasks.
@@ -24,18 +24,24 @@ GitHub state, before any product code. §259 puts deep provider work last.
   4-tier Dependabot, issue/PR templates.
 - **GitHub** — 44 labels, 13 milestones, 53 issues, Project #15, branch
   protection on `main` and `release-candidate`.
-- **Cross-LLM review (§249)** — R-001 done: 14 findings, 12 confirmed and fixed.
+- **Cross-LLM review (§249)** — R-001 (14 findings, 12 fixed) and R-002 (23
+  findings, all accepted) complete, with corrections swept through every
+  affected document. See `.openai/REVIEW_LOG.md`.
 
 ## NEXT
 
-1. Land the last docs (`DEPENDENCIES`, `DIRECT_DISTRIBUTION`), commit, **push**.
-2. Act on Codex review R-002 of the ADR set (running).
-3. Wiki decision (issue open), then XcodeGen skeleton and MockProvider.
+1. **#18 XcodeGen skeleton** — `project.yml`, targets, `Package.swift`. Declare
+   the macOS 15 floor in BOTH manifests and keep them consistent (R-002 #5).
+2. **#19 §230 type vocabulary**, then **#20 MockProvider** (§231) — the
+   substrate for all conformance, fault-injection and crash testing.
+3. **#21 Runtime/Core boundary** plus the CI gate that builds the runtime alone.
+4. Secret scanning (#14, gitleaks CLI, checksum-pinned) and the security
+   backport workflow (#15). Wiki decision (#17).
 
 ## Blocked — awaiting the owner
 
 OG-1 Sparkle feed URL · OG-2 intAppsAPI sequencing · OG-3 tier-3 schema ·
-OG-4 PKG/installer cert · OG-5 **Bunkr scope + ToS** · OG-6 App Group id ·
+OG-4 Service deployment model · OG-5 **Bunkr scope + ToS** · OG-6 App Group id ·
 OG-7 **Apple Team ID** · OG-8 SDK licence · OG-9 pricing.
 All are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
 
