@@ -1,0 +1,81 @@
+# .dev-team/config.yml — repo-wide dev-team defaults for CloudMapped.
+#
+# Committed deliberately: this applies to every session and every collaborator.
+# Each setting below is justified against a section of the authoritative project
+# brief preserved at .claude/PROJECT_PLAN_ORIGINAL.md. Do not change a value
+# here without checking the cited section still says what it says.
+version: 1
+
+defaults:
+  # §248 IMPLEMENTATION MODEL SELECTION: "economical capable models for
+  # straightforward work", stronger models for architecture, concurrency, File
+  # Provider, cryptography, service privilege, migrations, security, sync
+  # reconciliation and data integrity. `balanced` encodes exactly that, and the
+  # plugin's routing Invariant 1 keeps every checker/red-team/validator on Opus
+  # in all postures, so verification is never routed down. Pass `models=max`
+  # per-run when working on any subsystem in §248's stronger-model list.
+  models: balanced
+
+  # §201 AUTONOMOUS SAFE WORK vs §202 USER APPROVAL REQUIRED. `hybrid` matches
+  # that split: it acts autonomously only on table-stakes, low-risk, contained,
+  # non-destructive work, defers the rest to a gate ledger, and hard-pauses on
+  # anything destructive, irreversible or external-touching.
+  gates: hybrid
+
+  # §197 requires Issues to be reconciled after every logical task. `auto` is
+  # the closest the plugin gets. NOTE the residual gap: this syncs Issues only —
+  # GitHub Projects, Milestones and the Wiki are NOT automated by the plugin and
+  # remain a manual step in the §197 loop. Security findings additionally
+  # require the separate `issues=sync-security` opt-in and are redacted.
+  issues: auto
+
+  cycles: 5
+  cap: 30
+
+git:
+  # §196 NO PR PER TASK: "Do not create stacked PRs." Agrees with the plugin's
+  # own no-stack default; recorded explicitly so it cannot drift.
+  stack-prs: false
+  single-pr: true
+
+  # THE CRITICAL OVERRIDE. The built-in `auto` resolves via origin/HEAD, which
+  # in this repository points at `main` — so an unconfigured run would branch
+  # FROM and target main, bypassing the entire promotion chain that §194 makes
+  # strict: alpha -> beta -> release-candidate -> main. §196 states the flow is
+  # `working/* -> alpha`. Pinning this to `alpha` keeps main reachable only by
+  # promotion, never by a direct agent run.
+  default-branch: alpha
+
+features:
+  # Forced ON rather than left at `auto`. At `auto` the Bash guard only engages
+  # while a run is active (.dev-team/autopilot.json present), which left main
+  # unguarded in ordinary sessions. `on` makes it check every Bash command, so
+  # a push to main is blocked whether or not a run is in flight.
+  #
+  # This is a defence-in-depth layer only. The plugin is explicit that it is
+  # "best-effort string matching — NEVER the safety guarantee", and that the
+  # authoritative protection for main is SERVER-SIDE GitHub branch protection,
+  # which still needs standing up on this repository.
+  guard: on
+
+  # §198 HANDOFF requires continuously maintained handoff state, and §199 warns
+  # AI context must not contradict actual code. Auto-handoff regenerates
+  # HANDOFF.md after every completed task; it is derived, never a source of
+  # truth. Kept at the repo root (not moved under .claude/) because the brief
+  # names Codex as a co-equal agent (§184, §249) and a stable, tool-neutral
+  # root path is what makes the file readable by a different assistant cold.
+  auto-handoff: on
+
+  # §196 "coherent commits on working branch". Auto-commit is local-only — it
+  # never pushes and never opens a PR — so it adds rollback points between
+  # checkpoints without creating the per-task PR sprawl §196 prohibits.
+  auto-commit: on
+
+  update-notifier: on
+  branch-notifier: on
+  notifications: on
+  telemetry: on
+
+  # §81 DRY-RUN / PLAN PREVIEW is a CloudMapped *product* requirement (a real
+  # planner the user can preview), not a development-process setting. Left off.
+  dry-run: off
