@@ -6,26 +6,26 @@ This document governs how CloudMapped presents remote storage inside Finder on m
 
 ## 1. Risk statement — read this before planning any of it
 
-**The macOS File Provider integration is the single highest-risk item in the entire brief, and it is the only one with no reusable scaffolding anywhere in the MWBM estate.**
+**The macOS File Provider integration is the single highest-risk item in the entire brief, and it is the only one for which no reusable scaffolding was found in any surveyed MWBM repository.**
 
-This is not a cautious framing. It is the finding of the verified survey of the sibling repositories, and it should shape scheduling, staffing and the order in which Foundation work is sequenced.
+This is not a cautious framing. It is the finding of a read-only survey of specific sibling repositories at specific revisions — what exists outside those repositories, and what the organisation may have built and discarded before them, is unknown — and it should shape scheduling, staffing and the order in which Foundation work is sequenced.
 
-| Question | Verified answer |
+| Question | Surveyed answer |
 | --- | --- |
-| Has anyone in the organisation shipped an `NSFileProviderReplicatedExtension`? | No. |
-| Does any repository in the estate contain File Provider code? | No. A search across the estate for `NSFileProvider`, `FileProviderExtension` and `com.apple.fileprovider` returns CloudMapped's own brief and two prose mentions in another repository's documentation. Nothing else. |
-| Is there an existing app-extension target to copy? | No. The only Finder-integration file in the organisation is a self-declared stub whose build target does not exist in its own project file. |
-| Is there prior art for the surrounding Apple work? | Yes, and it is strong. CloudMapped is the fourth Swift/SwiftUI macOS codebase in the estate, and there is a proven Developer ID → hardened runtime → `notarytool` → `stapler` → DMG pipeline to lift. |
-| Has anything in the estate ever shipped to the App Store? | No. Only pre-release Direct-distribution tags exist organisation-wide. |
+| Was a shipped `NSFileProviderReplicatedExtension` found in any surveyed repository? | No. |
+| Does any surveyed repository contain File Provider code? | No. A search across the surveyed repositories for `NSFileProvider`, `FileProviderExtension` and `com.apple.fileprovider` returns CloudMapped's own brief and two prose mentions in another repository's documentation. Nothing else. |
+| Is there an existing app-extension target to copy? | No. The only Finder-integration file found in the surveyed repositories is a self-declared stub whose build target does not exist in its own project file. |
+| Is there prior art for the surrounding Apple work? | Yes, and it is strong. CloudMapped would be the fifth Swift/SwiftUI macOS codebase in the estate — after MeedyaConverter, iHymns/appApple, MAChiver and MeedyaManager/macos — and there is a proven Developer ID → hardened runtime → `notarytool` → `stapler` → DMG pipeline to lift. |
+| Has any surveyed repository shipped to the App Store? | No. Every release found in the surveyed repositories is a pre-release Direct-distribution tag; whether anything outside them ever reached the App Store is unknown. |
 
-The consequence is asymmetric risk. §43, §128 and §129 — native Swift, Apple Silicon, Universal 2, signing, notarisation, direct distribution — carry near-zero delivery risk because the organisation has done all of it before. **Essentially all remaining macOS risk is concentrated in §44.** Two structural decisions already trace back to it:
+The consequence is asymmetric risk. §43, §128 and §129 — native Swift, Apple Silicon, Universal 2, signing, notarisation, direct distribution — carry near-zero delivery risk because the surveyed repositories have done all of it before, with artefacts to copy. **Essentially all remaining macOS risk is concentrated in §44.** Two structural decisions already trace back to it:
 
 - **D-005 (XcodeGen).** Swift Package Manager cannot build app-extension targets. The moment a File Provider extension is in scope, the pure-SwiftPM layout used elsewhere in the estate becomes unavailable. This is forced, not preferred.
 - **D-007 (sandbox and the subprocess boundary).** The extension must be sandboxed, which pushes every subprocess-based executor out of it and onto the seam §106 already draws. Section 13 below sets out the accurate version of that constraint.
 
 Two further consequences follow for how this work is planned:
 
-1. **Nothing may be estimated from analogy.** There is no comparable task in the estate's history to estimate against. Section 16 defines a proving sequence whose purpose is to convert unknowns into measurements before any product surface depends on them.
+1. **Nothing may be estimated from analogy.** No comparable task was found in any surveyed repository to estimate against, and the surveyed repositories are the only history available to estimate from. Section 16 defines a proving sequence whose purpose is to convert unknowns into measurements before any product surface depends on them.
 2. **This is a `models=max` area.** `.dev-team/config.yml` already names File Provider work as one of the areas that must be run at maximum model capability rather than the balanced default, and §248 is the reason.
 
 ---
@@ -263,7 +263,7 @@ Additional acceptance dimensions that §46 implies but does not enumerate, and w
 
 The position CloudMapped takes:
 
-- **File Provider is the solution.** There is nothing to unwind — the verified survey found no macFUSE, no kernel extension and no FUSE mount anywhere in the estate — and the replicated architecture is the supported, non-deprecated, notarisable path. A kernel extension additionally requires user approval flows and a reduced-security posture on Apple Silicon that are unacceptable for a consumer product.
+- **File Provider is the solution.** There is nothing to unwind — the survey found no macFUSE, no kernel extension and no FUSE mount in any surveyed repository — and the replicated architecture is the supported, non-deprecated, notarisable path. A kernel extension additionally requires user approval flows and a reduced-security posture on Apple Silicon that are unacceptable for a consumer product.
 - **The escape clause is a procedure, not an opinion.** Before any FUSE-based approach may even be evaluated, the requirement it would satisfy must be written down, the specific File Provider mechanism that fails to satisfy it must be named, and the failure must be demonstrated with evidence from a real run. That evidence, the alternatives considered, and the security and distribution consequences must then be recorded as an ADR under D-008. Anything less is preference dressed as necessity.
 - **Nothing in the platform may assume FUSE semantics.** Core holds no macOS assumption at all (ARCHITECTURE section 9), and the Runtime's macOS integration must be expressible entirely through the File Provider contract. Note that this restriction is about *macOS*: §49 names FUSE as the likely native answer on Linux, and that is not a contradiction — see [`PLATFORM_PORTABILITY.md`](PLATFORM_PORTABILITY.md).
 
@@ -288,12 +288,14 @@ Consequences that belong to this document:
 
 ### 13.1 The claim that is commonly made, and why it is imprecise
 
-The estate's own recorded conclusion — from a sibling repository that split into two distribution targets over it — is that `Foundation.Process` is incompatible with the App Sandbox. **That framing is not accurate, and an independent review caught it before it reached any CloudMapped code.** A sandboxed process may execute a helper it ships inside its own bundle, and a helper signed with `com.apple.security.inherit` runs under the parent's sandbox.
+A sibling repository's own recorded conclusion — from a codebase that split into two distribution targets over it — is that `Foundation.Process` is incompatible with the App Sandbox. **That framing is not accurate, and an independent review caught it before it reached any CloudMapped code.** A sandboxed process may execute a helper it ships inside its own bundle, and a helper signed with `com.apple.security.inherit` runs under the parent's sandbox.
+
+The first correction was not the last word. Its replacement reasoning leaned on library validation blocking third-party binaries, and a second, independent cross-model review found that to be wrong in its own right. It took two reviews to arrive at the constraints recorded below, which is itself a reason to treat every claim in this section as testable rather than settled.
 
 ### 13.2 The accurate constraints, which are narrower and still decisive
 
-1. **An inherited sandbox grants nothing new.** A child inherits the parent's restrictions exactly. An rclone subprocess launched from a sandboxed component could reach only what the parent already holds. A transfer engine that cannot see the user's files is useless.
-2. **Library validation blocks third-party binaries.** Shipping an executable built by someone else generally requires relaxing `cs.disable-library-validation`, and sometimes `cs.allow-unsigned-executable-memory` and `cs.allow-dyld-environment-variables`. A sibling application sets exactly those entitlements in its Direct build for this reason, and its App Store variant — carrying only the sandbox, network-client and file-access entitlements — cannot ship such a binary at all.
+1. **An inherited sandbox transfers static entitlements, not runtime access.** A child signed `com.apple.security.inherit` receives the parent's **static** entitlements. It does not receive the dynamic access the parent acquired at runtime: security-scoped bookmarks and user-selected file grants do not travel with inheritance, and must be handed over explicitly — by passing an open file descriptor, or a bookmark the child resolves for itself. Such a child is therefore not automatically blind. But giving it sight of the right files is real engineering that has to be designed, implemented and proven, not a free consequence of inheriting.
+2. **Library validation governs loading, not launching.** Library validation controls which libraries and frameworks may be loaded **into** a process. It does not control whether a process may **launch** a separate executable: a separately launched helper is its own process, judged on its own signature. Third-party provenance alone therefore requires no entitlement exception. Any exception — `cs.disable-library-validation`, `cs.allow-unsigned-executable-memory`, `cs.allow-dyld-environment-variables` — must be justified per helper, against what that helper actually loads into itself. A sibling application sets exactly those entitlements in its Direct build; that evidences **its** configuration and **its** needs. It does not establish a general necessity, and it does not establish that bundling such a binary in an App Store build is categorically impossible. What that would take has not been determined here, and must not be asserted either way without evidence.
 3. **A File Provider extension is an app *extension*, not an app.** Its sandbox is tighter than an application's and its lifecycle is short and system-managed: the system starts and stops it around demand. That is a poor host for supervising a long-running transfer subprocess even where entitlements would permit one.
 4. **App Store review adds further restriction** on shipping and executing bundled executables, independent of the technical sandbox.
 
@@ -367,7 +369,7 @@ The general principle, from §83: every failure a user can see must be able to s
 
 ## 16. What must be proven before anything else is built
 
-Because there is no precedent, the first File Provider work is a **proving sequence**, not a feature. Its purpose is to convert the unknowns above into measurements, using `MockProvider` (§231) so that nothing depends on Bunkr's unassessed behaviour (OG-5). Each step produces evidence pasted from a real run.
+Because no precedent was found in any surveyed repository, the first File Provider work is a **proving sequence**, not a feature. Its purpose is to convert the unknowns above into measurements, using `MockProvider` (§231) so that nothing depends on Bunkr's unassessed behaviour (OG-5). Each step produces evidence pasted from a real run.
 
 | # | Prove | Why it is first |
 | --- | --- | --- |
@@ -391,9 +393,9 @@ Steps 1–6 should be treated as a spike whose output is knowledge and an ADR; s
 | 2 | **What is the App Group identifier shared with MeedyaConverter?** It is case-sensitive at codesign time, the estate already carries two bundle identifiers differing only by case, and the extension's XPC route to the Agent and Service depends on it. | **OG-6** | Section 13.4 — the extension cannot reach the rest of CloudMapped without it. Proving step 6. |
 | 3 | **What is the Apple Developer Team ID?** | **OG-7** | Nothing in scaffolding; all signing, notarisation, App Group prefixes, Keychain access groups and the File Provider testing-mode entitlement. Proving step 1 cannot complete on real hardware without it. |
 | 4 | **Can Bunkr supply stable remote identifiers, content versions and change detection at all?** If it cannot, §72's layered comparison collapses to size and timestamp, which is not safe enough to drive a Finder domain. Its terms-of-service position is also unassessed, and §40 forbids CAPTCHA and Cloudflare circumvention and inactivity-policy evasion. | **OG-5** | Whether the first real provider can be surfaced in Finder at all, and therefore what the first non-mock acceptance run tests. |
-| 5 | **Does the Background Transfer Service exist as a per-user launchd agent or a system LaunchDaemon?** A LaunchDaemon normally requires a PKG installer, and no Developer ID Installer certificate or installer secrets exist organisation-wide. | **OG-4** | Not the extension's own design, but it determines what the extension can rely on being present, and therefore how often it falls back to in-process execution. |
+| 5 | **Which deployment model does the Background Transfer Service use — a per-user launchd agent, or a system LaunchDaemon?** At the macOS 15 floor (D-006), `SMAppService.daemon(plistName:)` registers a LaunchDaemon bundled **inside the application**, with user approval and no installer package at all. A PKG and a Developer ID Installer certificate are needed only for deployment models that genuinely require one — managed or MDM rollout, or provisioning before the application is ever launched. So the open question is a choice of deployment model, not whether a daemon may exist; it stays open because no Developer ID Installer certificate or `APPLE_INSTALLER_*` secrets were found in any surveyed repository, and choosing the installer path incurs provisioning work nobody has done. Note also that agent-versus-daemon placement does not by itself determine App Sandbox status. | **OG-4** | Not the extension's own design, but it determines what the extension can rely on being present, and therefore how often it falls back to in-process execution. |
 | 6 | **Are all §44 APIs available at the macOS 15 floor?** Unvalidated. D-006 carries an explicit revisit condition for exactly this case. | — (D-006 revisit) | Section 12. Answered by proving steps 1–5. |
-| 7 | **Does the containing application's install location or launch state gate domain registration for a Direct-distribution build?** Widely reported as a constraint; unverified by this organisation. | — | Section 3 and the distribution story. Answered by proving step 1. |
+| 7 | **Does the containing application's install location or launch state gate domain registration for a Direct-distribution build?** Widely reported as a constraint; unverified in any surveyed repository. | — | Section 3 and the distribution story. Answered by proving step 1. |
 | 8 | **How does the Finder Trash interact with §79 destructive-change protection and §80 safe delete?** The system offers a trash container; CloudMapped has its own safe-delete model; whether a Finder trash is a remote delete, a remote move, or a local-only action per provider is undecided. | — | Section 8, section 15, and the Finder row of the §46 acceptance matrix. |
 | 9 | **Does version 1 ship a UI-bearing File Provider extension?** Some §132 actions — anything needing confirmation, a picker or an expiry warning — cannot be expressed as a silent action. Adding one is additive but doubles the extension surface. | — | Section 14, specifically the temporary-link case in 14.1. |
 | 10 | **Is a durable share link a `ProviderCapability` in its own right, distinct from a temporary signed URL?** This document requires the manifest to declare them separately; the capability names have not been fixed. | — | Section 14.1, and the capability catalogue in the provider specification. |

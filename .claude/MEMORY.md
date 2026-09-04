@@ -6,24 +6,40 @@ a stale memory is worse than none.
 
 ## Platform and build
 
-- **SwiftPM cannot build app-extension targets.** This is why CloudMapped uses
-  XcodeGen (D-005) while MeedyaConverter and MeedyaManager use pure SwiftPM.
-  It is forced, not preferred, and §229's flat layout is unbuildable as written.
-- **"App Sandbox is incompatible with `Foundation.Process`" is FALSE.** A
-  sandboxed app may run a helper it ships, and one signed with
-  `com.apple.security.inherit` runs under the parent's sandbox. The real
-  constraints: an inherited sandbox grants no new file access; library
-  validation blocks third-party binaries unless relaxed; a File Provider
-  *extension* has a short system-managed lifecycle unsuited to supervising a
-  subprocess. D-007 still stands — on those grounds, not the false one. This
-  error had already reached three documents before review caught it.
-- **No `NSFileProviderReplicatedExtension` exists anywhere in the MWBM estate.**
-  Zero precedent, zero scaffolding, nobody has shipped one. Every other
-  Apple-native concern has three or four precedents. This is the highest-risk
-  item in the brief.
-- **No Developer ID *Installer* certificate exists org-wide**, and there are no
-  `APPLE_INSTALLER_*` secrets. MeedyaConverter deliberately removed its `.pkg`
-  path for this reason. A LaunchDaemon needs a PKG, so this gates OG-4.
+- **SwiftPM has no app-extension target type.** That part is forced: the §44
+  File Provider extension needs an Xcode project. **XcodeGen is the *chosen* way
+  to produce one** (D-005) — the alternative, a hand-maintained `.xcodeproj`,
+  was rejected because `.pbxproj` conflicts are unmergeable. Directory layout
+  does *not* determine target type, so §229's flat layout is perfectly buildable
+  under an Xcode project. An earlier version of this entry got both wrong.
+- **"App Sandbox is incompatible with `Foundation.Process`" is FALSE — and so
+  was the reasoning that first replaced it.** It took *two* independent reviews
+  to reach the accurate position:
+  (a) `com.apple.security.inherit` transfers the parent's **static**
+  entitlements only. A security-scoped bookmark or user-selected grant does
+  **not** reach the child automatically — it must be handed over explicitly, so
+  the file-access handoff is real engineering.
+  (b) **Library validation governs what a process loads *into itself*, not what
+  it launches.** Third-party provenance alone compels no entitlement exception;
+  any exception is justified per-helper against what that helper loads.
+  (c) A File Provider **app extension** has a short, system-managed lifecycle,
+  a poor host for supervising a long-running subprocess.
+  D-007 never changed — only the reason for it. The first wrong version had
+  already reached three documents before review caught it.
+- **No `NSFileProviderReplicatedExtension` was found in any surveyed
+  repository** — no extension target, no entitlement, no domain code, nothing to
+  reuse. (Scoped claim: a source-tree search at specific revisions cannot
+  establish that nobody in the organisation ever shipped one; that history is
+  unknown.) Every other Apple-native concern has three or four precedents. This
+  is still the highest-risk item in the brief.
+- **A LaunchDaemon does NOT require a PKG.** `SMAppService.daemon(plistName:)`
+  registers one bundled inside the app, on the macOS 15 floor, with user
+  approval and no installer. Corrected by review R-002. A PKG and a Developer ID
+  **Installer** certificate are needed only for managed/MDM rollout or
+  provisioning before first launch — and neither the certificate nor
+  `APPLE_INSTALLER_*` secrets exist in the organisation, which is why
+  MeedyaConverter removed its `.pkg` path. **OG-4 is therefore a choice of
+  deployment model, not a blocker on daemons existing.**
 - **Do not use `fastlane match`.** Standing owner directive. Certificates are
   imported directly from organisation secrets.
 - Bundle IDs in the estate are inconsistent, and two differ **only by letter

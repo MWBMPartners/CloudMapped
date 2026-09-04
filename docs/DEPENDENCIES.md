@@ -57,7 +57,7 @@ Every candidate is assessed against all seven before it enters the register with
 | 3 | **Security posture** | A known CVE history, checked at adoption and re-checked at every version advance. A component with no security contact is a component whose vulnerabilities reach CloudMapped through the news. | The check, recorded per version in the register's security-updates column. |
 | 4 | **Platform reach** | Does not lock the architecture to one operating system or one language ABI (§206). Core must remain platform-neutral; a macOS-only dependency belongs in the Runtime or in an `Apps/` target, never in Core. | The layer it is permitted in, stated in the register. |
 | 5 | **Pinnability** | An exact version and an exact artefact digest can be pinned, and the artefact can be re-obtained at that exact digest later. A "latest" pointer is not a pin (section 5.4). | The pin, committed. |
-| 6 | **Entitlement cost** | Adding it must not force a Hardened Runtime relaxation or a sandbox exception on any component other than the one target D-007 permits. If it does, it is a §128 distribution decision as well as a dependency decision, and both must be taken together. | Assessed in the ADR; verified by the per-binary entitlement assertion in [`DIRECT_DISTRIBUTION.md`](DIRECT_DISTRIBUTION.md) section 9. |
+| 6 | **Entitlement cost** | Adding it must not force a Hardened Runtime relaxation or a sandbox exception on any component other than the one target D-007 permits. If it does, it is a §128 distribution decision as well as a dependency decision, and both must be taken together. Third-party provenance **alone** does not force one: library validation governs the libraries and frameworks loaded *into* a process, not whether a process may launch a separate executable, and a separately launched helper is its own process with its own signature. Any claimed exception is justified per-helper against what that helper actually loads into itself — never by pointing at a sibling application's relaxed entitlements, which evidence that application's configuration and needs and nothing more. | Assessed in the ADR; verified by the per-binary entitlement assertion in [`DIRECT_DISTRIBUTION.md`](DIRECT_DISTRIBUTION.md) section 9. |
 | 7 | **Replacement strategy** | §105 requires the column, so the answer must exist before adoption. If a component cannot be replaced, it is not a dependency — it is an architecture decision wearing a dependency's clothes, and it needs an ADR that says so. | The register's replacement-strategy column, filled with something specific. |
 
 ---
@@ -72,7 +72,7 @@ Every candidate is assessed against all seven before it enters the register with
 
 | Component | Purpose | Layer it may live in | Status | ADR |
 | --- | --- | --- | --- | --- |
-| **Apple system frameworks** — FileProvider, CryptoKit, Security/Keychain, Network, ServiceManagement, XPC, OSLog, Foundation | The §99 step-1 answers for the File Provider surface, cryptography, credential storage, networking, service registration, inter-process communication and logging. | Runtime and `Apps/` targets only. Never Core (§206). | **Assumed.** First-party platform APIs, not third-party dependencies. Listed so that step 1 is visible rather than skipped silently. | — |
+| **Apple system frameworks** — FileProvider, CryptoKit, Security/Keychain, Network, ServiceManagement, XPC, OSLog, Foundation | The §99 step-1 answers for the File Provider surface, cryptography, credential storage, networking, service registration (`SMAppService`, including `SMAppService.daemon(plistName:)`, which on the macOS 15 floor registers a LaunchDaemon bundled inside the application, with user approval and no installer package), inter-process communication and logging. | Runtime and `Apps/` targets only. Never Core (§206). | **Assumed.** First-party platform APIs, not third-party dependencies. Listed so that step 1 is visible rather than skipped silently. | — |
 | **rclone** | Optional `TransferExecutor` for providers, transfers, checksums, sync, provider-to-provider copy, bandwidth, multipart and retries (§100). | Runtime, `Executors/Rclone/` only. | **Candidate.** Permitted only inside the Background Transfer Service in Direct-distribution builds (D-007). Not adopted. | Required before adoption. |
 | **rsync** | Candidate `TransferExecutor` for remote and block-level functionality (§103). | Runtime, executors. | **Blocked.** Pending the legal and security review §103 requires. Section 7. | Required; cannot be written before the review. |
 | **Sparkle 2** | macOS update transport (§122). | Runtime, `Updates/`, behind a transport-neutral interface. | **Candidate.** The library is proven in the estate as a Direct-gated dependency; the infrastructure it needs does not exist. Blocked by **OG-1**. | Required before adoption. |
@@ -147,7 +147,7 @@ This divergence is recorded in `PROJECT.md`'s *Deliberate divergences from house
 
 ### 5.4 Hash pinning is new work, not a pattern to copy
 
-It would be comfortable to assume the §104 posture is already solved somewhere in the estate. It is not.
+It would be comfortable to assume the §104 posture is already solved somewhere in the estate. It is not solved in any repository the survey covered.
 
 **What the survey found:**
 
@@ -156,7 +156,7 @@ It would be comfortable to assume the §104 posture is already solved somewhere 
 
 **The one genuine precedent, and its limit:** the most mature Apple codebase in the estate does stage SHA-256-verified, pin-locked binaries into its bundle's helpers directory, fails closed on mismatch, and signs and notarises the whole bundle afterwards. That is the right shape — but those are **first-party binaries it builds itself**, not third-party artefacts acquired from an upstream project. It is not a solved instance of the problem §104 poses.
 
-**Conclusion: for a third-party binary, §104's posture is new work for CloudMapped.** It is not lifted from anywhere. What *can* be lifted is the shape of the strongest verified-artefact pattern in the estate, which lives in a packaging repository as shell scripts and must be reimplemented natively:
+**Conclusion: for a third-party binary, §104's posture is new work for CloudMapped.** It is not lifted from any surveyed repository. What *can* be lifted is the shape of the strongest verified-artefact pattern in the estate, which lives in a packaging repository as shell scripts and must be reimplemented natively:
 
 | Pattern | What it does |
 | --- | --- |
@@ -202,7 +202,7 @@ Four further constraints, from decisions this project has already taken:
 - **No consumer names it (§27).** A host application requests a transfer to an endpoint; it never requests an rclone invocation. Which executor ran appears in the `TransferReceipt` as provenance and nowhere in the request path. This is what makes rclone replaceable.
 - **CloudMapped is not a GUI wrapper around rclone (§3).** Native Swift executors are the default everywhere. rclone is an optimisation in one process in one channel.
 
-**What the estate gives us, and what it does not.** The verified survey found the *acquisition* half already exists in a sibling repository: a platform-and-architecture URL resolver, a version floor, licence clearance and third-party licence and acknowledgement entries. It also found **zero invocation code anywhere in the organisation** — no subprocess spawn, no setting, no inter-process command, no interface — with the work deferred to a later milestone. So orchestration is entirely new work, and the acquisition code that does exist is the part section 5.3 says cannot be reused unmodified.
+**What the estate gives us, and what it does not.** The verified survey found the *acquisition* half already exists in a sibling repository: a platform-and-architecture URL resolver, a version floor, licence clearance and third-party licence and acknowledgement entries. It also found **no invocation code in any surveyed repository** — no subprocess spawn, no setting, no inter-process command, no interface — with the work deferred to a later milestone. The evidence is a read-only survey of specific repositories at specific revisions, so what it supports is "nothing was found to reuse"; whether anything outside those repositories ever existed is unknown. So orchestration is entirely new work, and the acquisition code that does exist is the part section 5.3 says cannot be reused unmodified.
 
 ---
 
@@ -294,7 +294,7 @@ A compromised build pipeline is, per [`THREAT_MODEL.md`](THREAT_MODEL.md), among
 
 | # | Question | Gate | What it blocks here |
 | --- | --- | --- | --- |
-| 1 | **Is rclone adopted at all?** D-007 permits it in one process in one distribution channel and the platform must work without it. Whether the optimisation is worth a bundled third-party executable, the entitlement relaxations it forces, and the acquisition and pinning work described in section 5.4 is an open cost/benefit decision, not a foregone conclusion. | — | Section 6, and the `Executors/Rclone/` component. The register row stays *candidate* until an ADR says otherwise. |
+| 1 | **Is rclone adopted at all?** D-007 permits it in one process in one distribution channel and the platform must work without it. Whether the optimisation is worth a bundled third-party executable and the acquisition and pinning work described in section 5.4 is an open cost/benefit decision, not a foregone conclusion. Its third-party provenance alone forces no entitlement relaxation — library validation governs the libraries and frameworks loaded *into* a process, not whether a process may launch a separate executable — so any exception must be justified per-helper against what that helper actually loads into itself. | — | Section 6, and the `Executors/Rclone/` component. The register row stays *candidate* until an ADR says otherwise. |
 | 2 | **Who commissions §103's legal and security review of rsync, and when?** Until it happens, `RsyncExecutor` is a name in a vocabulary. | — | Section 7 entirely. |
 | 3 | **What is the appcast feed URL and where does the signing key live?** The transport library is a known quantity; the infrastructure does not exist, and the feed URL published in a signed binary is only changeable through the update path itself. | **OG-1** | The Sparkle register row, and every part of [`UPDATES.md`](UPDATES.md). |
 | 4 | **Which billing provider, and under what plan model?** §143 names RevenueCat as a candidate to be kept behind an adapter; pricing, plan names and the provider itself are undecided. | **OG-9** | The billing register row and the `Licensing/` module's dependency. The adapter boundary holds regardless of the answer. |

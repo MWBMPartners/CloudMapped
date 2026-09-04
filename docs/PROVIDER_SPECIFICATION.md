@@ -42,7 +42,7 @@ Compatibility rules the Runtime must enforce at provider-load time:
 **Explicitly not in scope for version 1 (§153):** arbitrary third-party executable plugins. CloudMapped will not load, execute or supervise a provider supplied as an external binary, script, bundle or dynamically loaded module authored outside this repository. This is a deliberate exclusion, and it is worth stating why rather than leaving it as an omission:
 
 - A provider handles credentials and moves user data. An executable plugin surface would put both behind a trust boundary CloudMapped cannot audit.
-- The subprocess and library-validation constraints recorded in D-007 apply to a third-party provider binary exactly as they apply to rclone: an inherited sandbox grants a child nothing the parent does not already hold, and shipping a foreign executable generally requires relaxing library validation.
+- The subprocess constraints recorded in D-007 apply to a third-party provider binary exactly as they apply to rclone. Sandbox inheritance transfers only the parent's *static* entitlements, so every piece of dynamic access a child needs — a security-scoped bookmark, a user-selected file grant — has to be handed over explicitly, by file descriptor or by a bookmark the child resolves; that is deliberate engineering per binary, not a free consequence of inheriting. And each foreign executable would have to be signed, and any entitlement exception it needs justified against what that binary actually loads into itself — neither of which CloudMapped can do for code it did not author.
 - §153 sequences built-in providers first, and there is no evidence of demand for a plugin surface.
 
 `RcloneExecutor` is **not** a counter-example to this rule. It is a `TransferExecutor`, not a provider: it performs an operation the Runtime has already planned against a CloudMapped-owned `ProviderManifest`, it runs only in the Background Transfer Service in Direct-distribution builds (D-007), and no consumer may observe that it ran (§27). Nothing about it constitutes a third-party provider extension point.
@@ -83,7 +83,7 @@ A conforming provider **must not**:
 | --- | --- | --- |
 | `bunkr` | The Bunkr service (§40, §41). | The first intended provider. Its scope and terms-of-service position are unassessed — **OG-5**. |
 | `s3Compatible` | Amazon S3 and S3-API-compatible object stores. | Bucket is the container. Multipart, ranges and provider-side copy are typically available. |
-| `webDAV` | WebDAV servers. | New work for CloudMapped. The verified survey found no WebDAV implementation anywhere in the estate, so §6's claim that a sibling application already advertises it does not hold. |
+| `webDAV` | WebDAV servers. | New work for CloudMapped. The verified survey — a read-only survey of specific repositories at specific revisions — found no WebDAV implementation in any surveyed repository, so nothing supports §6's claim that a sibling application already advertises it, and there is nothing to reuse. |
 | `ftp` | Plain FTP. | Unencrypted control and data channels. Must be surfaced as such in the UI. |
 | `ftpsExplicit` | FTP with explicit TLS (`AUTH TLS`). | A distinct type, not a flag on `ftp`. |
 | `ftpsImplicit` | FTP with implicit TLS. | A distinct type, not a flag on `ftpsExplicit`. |
