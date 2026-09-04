@@ -5,7 +5,7 @@ Cloud storage as a native drive.
 
 > **Authoritative source:** the immutable project brief at
 > [`.claude/PROJECT_PLAN_ORIGINAL.md`](.claude/PROJECT_PLAN_ORIGINAL.md)
-> (264 sections, sha256 `8086e32f…70f7`, checksum recorded in
+> (263 numbered sections, sha256 `8086e32f…70f7`, checksum recorded in
 > `.claude/PROJECT_PLAN_ORIGINAL.sha256`, byte-identical copy for Codex at
 > `.openai/PROJECT_PLAN_ORIGINAL.md`). That file is **immutable history** per §185
 > — it is never edited to track later decisions. *This* document is the living
@@ -69,9 +69,11 @@ that **contradict the brief** and therefore bind this project:
   principles and reach no Swift app. → **Decision D-003.**
 - **MeedyaConverter already ships ~7,356 lines of working cloud transfer code**
   (hand-written AWS SigV4, real S3 multipart, Dropbox/Drive/OneDrive chunked
-  resumable, SFTP via `scp`). §6 is wrong that it advertises **WebDAV** — there
-  is none, nor Bunkr, nor rclone. So §28 is a *replacement* exercise, not
-  gap-fill. Critically, **verification does not exist**: every `UploadResult` is
+  resumable, SFTP via `scp`). §6 names WebDAV only in a conditional example
+  ("*if* MeedyaConverter advertises…"), and the observed inventory has **no
+  WebDAV, no Bunkr and no rclone** — so those three are new work, while S3 and
+  SFTP are a *replacement* exercise under §28 rather than gap-fill. Critically,
+  **verification does not exist**: every `UploadResult` is
   built `verified: false` and the Cloud module contains no checksum code. Its
   "OAuth" is a hand-pasted access token.
 - **MWBM-intAppsAPI supports 2 of §145's 10 listed capabilities on `main`.**
@@ -104,10 +106,17 @@ that **contradict the brief** and therefore bind this project:
   every invocation must pass `branch=working/<name>` explicitly to satisfy §195.
 - **Verification is never routed to a cheaper model** (plugin Invariant 1), and
   whoever verifies is never whoever built.
-- **Cross-LLM review (§249)** — Claude implements, Codex independently reviews
-  real code. Codex is not reachable from the Claude Code session, so per §252
-  pending reviews are queued in `.openai/REVIEW_QUEUE.md` rather than skipped or
-  pretended.
+- **Cross-LLM review (§249) is live and mandatory.** Claude implements, Codex
+  independently reviews the real code. Codex CLI (`/opt/homebrew/bin/codex`,
+  v0.153.2, model `gpt-6-astra`) is installed and authenticated on this machine,
+  and `codex@openai-codex` is enabled for this repository to match iHymns. The
+  review command is `codex review --base <branch>`, which reviews actual diffs
+  rather than summaries as §249 requires. §252's "record the pending review"
+  fallback applies only when Codex is genuinely unavailable (quota, outage) —
+  it is not a standing excuse to skip the review.
+- **Reviewer findings are validated, never applied blind** (§251). Each finding
+  is checked against real code, fixed if valid, covered by a test, and
+  re-reviewed where it matters.
 
 ---
 
@@ -186,7 +195,7 @@ documentation baseline first and §259 puts deep provider work last.
 | **D-004** | 2026-09-04 | **Endpoint model is protocol-first with an OAuth account layer on top.** | Protocol-first only; provider-first/OAuth-sync only. | The two integration targets speak different vocabularies — MeedyaConverter is protocol-first (S3 bucket, SFTP host) and is the only one actually shipping; MeedyaManager's UI is consumer-OAuth-sync. Covering both keeps §36's capability-intersection model intact and avoids making the shipping use case second-class. | A third consumer arrives whose model fits neither. |
 | **D-005** | 2026-09-04 | **Build with XcodeGen** — `project.yml` in git, generated `.xcodeproj` gitignored. | Pure SwiftPM as MeedyaConverter uses. | **SwiftPM cannot build app-extension targets**, and §44 requires a File Provider extension. This is forced, not preferred. Precedent exists at `iHymns/appApple/project.yml` and `MAChiver/project.yml`. | Apple ships SwiftPM support for app-extension targets. |
 | **D-006** | 2026-09-04 | **macOS 15 deployment floor.** Liquid Glass adopted behind `#available(macOS 26, *)`. | macOS 26 floor; macOS 14 floor. | Matches MeedyaConverter and MeedyaManager, the two apps CloudMapped integrates with (§6, §209), while giving a mature replicated File Provider surface. §52 warns against hard-coding today's design language, which availability-gating respects. | The File Provider capabilities needed prove to be macOS 26-only. |
-| **D-007** | 2026-09-04 | **Sandboxed File Provider extension that never spawns a subprocess; native Swift executors as the default everywhere; rclone permitted only inside the background Transfer Service, in Direct-distribution builds.** | Two distribution targets (MAChiver-style); Direct-only; drop rclone entirely. | App Sandbox is incompatible with `Foundation.Process` — the estate has hit this twice. §106 already splits the session agent from the background service, so the subprocess boundary lands on an existing seam rather than a new one. Preserves §128's sandbox preference *and* §100's rclone option, and §27 means host apps never learn which executor ran. | App Store distribution becomes a requirement, forcing the two-target split. |
+| **D-007** | 2026-09-04 | **Sandboxed File Provider extension that never spawns a subprocess; native Swift executors as the default everywhere; rclone permitted only inside the background Transfer Service, in Direct-distribution builds.** | Two distribution targets (MAChiver-style); Direct-only; drop rclone entirely. | **Corrected after independent Codex review** — App Sandbox does *not* categorically forbid child processes: a bundled helper signed with `com.apple.security.inherit` runs under the parent's sandbox. The real constraints are narrower and still decisive. (a) An inherited-sandbox child gets **no broader file access than its parent**, so an rclone child could not reach arbitrary user paths anyway. (b) Library validation and unsigned-executable-memory restrictions bite for third-party binaries — precisely why MeedyaConverter's Direct entitlements relax `cs.disable-library-validation` and friends, and why its App Store variant cannot ship one at all. (c) A File Provider extension is an **app extension**: a tighter sandbox with a short, system-managed lifecycle that is a poor host for supervising a long-running transfer subprocess. §106 already splits the session agent from the background service, so the subprocess boundary lands on an existing seam. Preserves §128's sandbox preference *and* §100's rclone option, and §27 means host apps never learn which executor ran. | App Store distribution becomes a requirement, forcing the two-target split. |
 | **D-008** | 2026-09-04 | **ADRs at `docs/adr/NNNN-slug.md`, superseded never deleted** (§189). CloudMapped sets this convention for the estate. | Decision-log-only, as every sibling does. | §189 mandates ADRs and §1 requires superseding them for significant decisions; no sibling has any and the plugin writes none, so the convention must be created here. The `## Decision log` above stays as the index; ADRs carry the reasoning. | The estate standardises on something else. |
 
 ### Deliberate divergences from house convention
@@ -196,8 +205,12 @@ documentation baseline first and §259 puts deep provider work last.
 - **`$PATH` trust.** MeedyaDL deliberately adopts PATH-discovered binaries as a
   product goal. §104 forbids it. CloudMapped moves user data, so the strict
   posture stands — meaning `dependency_manager.rs` cannot be reused unmodified.
-- **`SECURITY.md` at the repository root**, not `docs/`, because GitHub requires
-  root for the Security tab. §188 and §183 disagree; root wins.
+- **`SECURITY.md` at the repository root**, not `docs/`. §188 and §183 disagree
+  and root wins — but as a project convention, not a platform requirement:
+  GitHub reads `SECURITY.md` from the root, `docs/` or `.github/`. Root is
+  chosen because it is the most discoverable of the three. `docs/SECURITY.md`
+  exists separately and carries the *engineering* security model rather than the
+  disclosure policy.
 
 ---
 
@@ -207,7 +220,7 @@ Carrying §258's list plus gates the survey exposed. **Do not guess these.**
 
 | ID | Gate | Why it is blocked | Blocks |
 |---|---|---|---|
-| **OG-1** | Sparkle appcast `SUFeedURL` | Baked into the signed binary and unchangeable for installed copies — a day-one irreversible choice. `update.mwbm.io` is specified but not stood up (no Worker, no Ed25519 keypair, no DNS). | Updater work (§119–§123) |
+| **OG-1** | Sparkle appcast `SUFeedURL` | **Reworded after Codex review** — not literally irreversible (Sparkle supports a runtime feed override, and a later signed release can change the default), but it is only changeable *through the update path itself*. Any already-installed copy that cannot reach its original feed can never be updated again, so the first published URL must stay reachable effectively forever. `update.mwbm.io` is specified in MeedyaConverter's design but not stood up: no Worker, no Ed25519 keypair, no DNS. | Updater work (§119–§123) |
 | **OG-2** | intAppsAPI sequencing | The capabilities §145–§148 need exist only on an unmerged 64-commit branch with no PR, which also moves the production hostname. Baking `api.mwbmpartners.ltd` bakes in a soon-dead host. | Remote policy (§145–§148) |
 | **OG-3** | §38 tier-3 limit-override schema | The only vehicle is an unschema'd `metadata_json` blob. Interpreting it as instructions is precisely the command channel §147 forbids. | Limit precedence (§37–§39) |
 | **OG-4** | PKG + Developer ID Installer certificate | No `APPLE_INSTALLER_*` secrets and no installer certificate exist org-wide; MeedyaConverter removed its `.pkg` path for this reason. Needed only if the Service installs a LaunchDaemon. | Service install (§106–§110) |
