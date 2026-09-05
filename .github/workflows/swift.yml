@@ -129,16 +129,46 @@ jobs:
         id: team
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
         run: |
           set -euo pipefail
+
+          # Each of these is reported as present or absent, never by value. The
+          # names follow the estate's existing convention, which iHymns and
+          # MAChiver already use — guessing a different name would report
+          # "absent" for something that is actually there, which is the worst
+          # possible answer because it looks like a fact.
+          present() { [ -n "${1:-}" ] && echo "present" || echo "absent"; }
+
+          echo "What is available to this repository:"
+          echo "  Team ID              $(present "${APPLE_TEAM_ID:-}")"
+          echo "  signing certificate  $(present "${APPLE_CERTIFICATE:-}")"
+          echo "  certificate password $(present "${APPLE_CERTIFICATE_PASSWORD:-}")"
+          echo "  signing identity     $(present "${APPLE_SIGNING_IDENTITY:-}")"
+          echo "  Apple ID             $(present "${APPLE_ID:-}")"
+          echo "  app-specific password $(present "${APPLE_PASSWORD:-}")"
+
           if [ -n "${APPLE_TEAM_ID:-}" ]; then
             echo "available=yes" >> "$GITHUB_OUTPUT"
-            echo "A Team ID is available to this repository."
           else
             echo "available=no" >> "$GITHUB_OUTPUT"
             echo "No Team ID reaches this repository, so the build stays unsigned."
             echo "If one is defined at the organisation level, it may be limited"
             echo "to selected repositories and CloudMapped may not be among them."
+          fi
+
+          # Signing needs the certificate AND its password in a keychain;
+          # notarisation needs the Apple ID and an app-specific password on top.
+          # Saying which of those are missing is more useful than a single
+          # yes-or-no, because they are acquired separately.
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ]; then
+            echo "cansign=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "cansign=no" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build unsigned

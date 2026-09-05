@@ -72,22 +72,10 @@ public actor S3IdentityMap {
     /// the same provider are different scopes and must never be merged — the
     /// same key in two accounts is two different files.
     public static func derivedIdentity(connection: UUID, key: String) -> UUID {
-        let seed = Data("\(connection.uuidString)\u{0000}\(key)".utf8)
-        let hex = AWSSignatureV4.sha256Hex(seed)
-        var bytes: [UInt8] = []
-        var index = hex.startIndex
-        while bytes.count < 16, index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2)
-            bytes.append(UInt8(hex[index..<next], radix: 16) ?? 0)
-            index = next
-        }
-        // Stamped as a version-8 UUID: the version reserved for identifiers a
-        // program derives for itself, which is exactly what this is.
-        bytes[6] = (bytes[6] & 0x0F) | 0x80
-        bytes[8] = (bytes[8] & 0x3F) | 0x80
-        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
-                           bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11],
-                           bytes[12], bytes[13], bytes[14], bytes[15]))
+        // Shared with SFTP rather than written twice. Two copies of a rule about
+        // identity would drift, and the day they disagree is the day the same
+        // file gets two identities on one machine.
+        StableIdentity.forLocation(key, inAccount: connection)
     }
 
     /// What we know about a key, if anything.
