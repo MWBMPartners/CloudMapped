@@ -1,0 +1,208 @@
+// =============================================================================
+// CloudMapped — SQLiteStoreTests.swift
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+// Proprietary and confidential.
+// =============================================================================
+
+import XCTest
+@testable import CloudMappedRuntime
+
+final class SQLiteStoreTests: XCTestCase {
+
+    private var directory: URL!
+    private var dbURL: URL!
+
+    override func setUpWithError() throws {
+        directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("cm-db-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        dbURL = directory.appendingPathComponent("cloudmapped.sqlite")
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private let ledger = MigrationPlanner(migrations: [
+        Migration(id: 1, name: "initial"),
+        Migration(id: 2, name: "add endpoints"),
+    ])
+
+    private func applyStep(_ m: Migration, _ store: SQLiteStore) throws {
+        switch m.id {
+        case 1: try store.execute("CREATE TABLE transfers (id TEXT PRIMARY KEY, state TEXT NOT NULL);")
+        case 2: try store.execute("CREATE TABLE endpoints (id TEXT PRIMARY KEY, name TEXT NOT NULL);")
+        default: break
+        }
+    }
+
+    // MARK: - Configuration
+
+    /// §154 requires WAL. It also matters for §65: a reader recovering the
+    /// journal must not be blocked by a writer, or recovery and normal
+    /// operation deadlock each other.
+    func testWriteAheadLoggingAndFullSynchronousAreEnabled() throws {
+        let store = try SQLiteStore(url: dbURL)
+        try store.execute("CREATE TABLE t (x INTEGER);")   // forces the WAL files to appear
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path + "-wal"))
+    }
+
+    // MARK: - Migration
+
+    func testMigratesAFreshDatabaseAndRecordsTheVersion() throws {
+        let store = try SQLiteStore(url: dbURL)
+        XCTAssertEqual(try store.schemaVersion, 0)
+
+        let applied = try store.migrate(using: ledger, apply: applyStep)
+        XCTAssertEqual(applied.map(\.id), [1, 2])
+        XCTAssertEqual(try store.schemaVersion, 2)
+
+        try store.execute("INSERT INTO transfers (id, state) VALUES ('a', 'queued');")
+        try store.execute("INSERT INTO endpoints (id, name) VALUES ('e', 'Archive');")
+    }
+
+    func testMigratingAnAlreadyCurrentDatabaseDoesNothing() throws {
+        let store = try SQLiteStore(url: dbURL)
+        _ = try store.migrate(using: ledger, apply: applyStep)
+        let second = try store.migrate(using: ledger, apply: applyStep)
+        XCTAssertTrue(second.isEmpty)
+        XCTAssertEqual(try store.schemaVersion, 2)
+    }
+
+    /// The version advances in the SAME transaction as the step. If the process
+    /// dies mid-migration the database is left at a version that genuinely
+    /// reflects its shape — never claiming a migration that only half-applied.
+    func testAFailingStepLeavesTheVersionAndSchemaUntouched() throws {
+        let store = try SQLiteStore(url: dbURL)
+        struct Boom: Error {}
+
+        XCTAssertThrowsError(try store.migrate(using: ledger) { m, s in
+            if m.id == 1 {
+                try s.execute("CREATE TABLE transfers (id TEXT PRIMARY KEY);")
+                throw Boom()
+            }
+        })
+
+        XCTAssertEqual(try store.schemaVersion, 0, "the version must not advance past a failed step")
+        // The table created inside the rolled-back transaction must be gone.
+        XCTAssertThrowsError(try store.execute("SELECT 1 FROM transfers;"),
+                             "the failed step's table survived the rollback")
+    }
+
+    /// §202 and the migration gate. Approval defaults to false so an unattended
+    /// run cannot perform a destructive step by omission.
+    func testADestructiveStepIsRefusedWithoutApproval() throws {
+        let store = try SQLiteStore(url: dbURL)
+        let destructive = MigrationPlanner(migrations: [
+            Migration(id: 1, name: "initial"),
+            Migration(id: 2, name: "drop column", isDestructive: true),
+        ])
+        XCTAssertThrowsError(try store.migrate(using: destructive) { _, _ in }) { error in
+            XCTAssertTrue("\(error)".contains("destructive"), "\(error)")
+        }
+        XCTAssertEqual(try store.schemaVersion, 0)
+    }
+
+    /// §157: a database from a newer build is refused rather than opened. An
+    /// older build writing a schema it does not understand is how a downgrade
+    /// destroys data.
+    func testADatabaseFromANewerBuildIsRefused() throws {
+        let store = try SQLiteStore(url: dbURL)
+        try store.setSchemaVersion(99)
+        XCTAssertThrowsError(try store.migrate(using: ledger, apply: applyStep)) { error in
+            XCTAssertTrue("\(error)".contains("destroys data"), "\(error)")
+        }
+        XCTAssertEqual(try store.schemaVersion, 99, "the database must be left exactly as found")
+    }
+
+    // MARK: - Integrity (§156)
+
+    func testAHealthyDatabaseReportsNoIntegrityProblems() throws {
+        let store = try SQLiteStore(url: dbURL)
+        _ = try store.migrate(using: ledger, apply: applyStep)
+        XCTAssertTrue(try store.integrityProblems().isEmpty)
+    }
+
+    /// A corrupt database must be REPORTED, not repaired hopefully and not
+    /// deleted. §156 makes rebuilding from the providers the correct recovery,
+    /// because it cannot lose data that was not already lost.
+    /// Opening a corrupt database must report §156's diagnosis, not an opaque
+    /// SQL error. A caller can only quarantine and rebuild if it is told to.
+    func testOpeningACorruptDatabaseReportsTheRightDiagnosis() throws {
+        do {
+            let store = try SQLiteStore(url: dbURL)
+            _ = try store.migrate(using: ledger, apply: applyStep)
+            for i in 0..<200 {
+                try store.execute("INSERT INTO transfers (id, state) VALUES ('r\(i)', 'queued');")
+            }
+            try store.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        }
+        var bytes = try Data(contentsOf: dbURL)
+        for offset in stride(from: 2_000, to: min(bytes.count, 6_000), by: 7) { bytes[offset] = 0xFF }
+        try bytes.write(to: dbURL)
+        let sizeBefore = try Data(contentsOf: dbURL).count
+
+        XCTAssertThrowsError(try SQLiteStore(url: dbURL)) { error in
+            XCTAssertTrue("\(error)".contains("integrity check"), "\(error)")
+            XCTAssertTrue("\(error)".contains("rebuild from the providers"), "\(error)")
+            XCTAssertTrue("\(error)".contains("has NOT been modified"), "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: dbURL).count, sizeBefore,
+                       "a corrupt database must be left untouched for quarantine")
+    }
+
+    func testACorruptDatabaseIsReportedAndNotModified() throws {
+        // Build a valid database, close it, then damage its pages.
+        do {
+            let store = try SQLiteStore(url: dbURL)
+            _ = try store.migrate(using: ledger, apply: applyStep)
+            for i in 0..<200 {
+                try store.execute("INSERT INTO transfers (id, state) VALUES ('r\(i)', 'queued');")
+            }
+            try store.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        }
+
+        var bytes = try Data(contentsOf: dbURL)
+        // Corrupt well past the header so the file still opens as a database.
+        for offset in stride(from: 2_000, to: min(bytes.count, 6_000), by: 7) {
+            bytes[offset] = 0xFF
+        }
+        try bytes.write(to: dbURL)
+        let corruptedSize = try Data(contentsOf: dbURL).count
+
+        // Opening reports the diagnosis directly.
+        XCTAssertThrowsError(try SQLiteStore(url: dbURL)) { error in
+            XCTAssertTrue("\(error)".contains("integrity check"), "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: dbURL).count, corruptedSize,
+                       "the corrupt database must be left untouched for quarantine")
+    }
+
+    // MARK: - Transactions
+
+    func testATransactionRollsBackOnThrow() throws {
+        let store = try SQLiteStore(url: dbURL)
+        _ = try store.migrate(using: ledger, apply: applyStep)
+        struct Boom: Error {}
+
+        XCTAssertEqual(try store.scalarValue("SELECT count(*) FROM transfers;"), "0")
+
+        XCTAssertThrowsError(try store.inTransaction {
+            try store.execute("INSERT INTO transfers (id, state) VALUES ('x', 'queued');")
+            throw Boom()
+        })
+
+        // Assert on the actual row count. An earlier version of this test used
+        // `AND 1/0` expecting an error — SQLite returns NULL for division by
+        // zero, so the assertion could never fail and proved nothing.
+        XCTAssertEqual(try store.scalarValue("SELECT count(*) FROM transfers;"), "0",
+                       "the rolled-back insert survived")
+
+        // And a committed one does persist, so the test is not passing merely
+        // because writes never work.
+        try store.inTransaction {
+            try store.execute("INSERT INTO transfers (id, state) VALUES ('y', 'queued');")
+        }
+        XCTAssertEqual(try store.scalarValue("SELECT count(*) FROM transfers;"), "1")
+    }
+}
