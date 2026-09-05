@@ -74,6 +74,7 @@ public actor MockProvider: StorageProvider {
             totalQuotaBytes: Int64? = 1_000_000,
             maximumItemBytes: Int64? = nil
         ) {
+            precondition(pageSize > 0, "MockProvider pageSize must be positive; \(pageSize) would never advance a listing")
             self.manifest = manifest
             self.pageSize = pageSize
             self.faults = faults
@@ -143,8 +144,15 @@ public actor MockProvider: StorageProvider {
     private func nextIdentity() -> (UUID, RemoteItemID) {
         let n = nextSequence
         nextSequence += 1
-        let uuid = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", n))!
-        return (uuid, RemoteItemID("item-\(n)"))
+        // `%d` formats a C int, not a Swift Int — a large sequence would have
+        // truncated, produced negative text and trapped the force-unwrap, or
+        // repeated a UUID. Found by cross-review R-003. `%012llu` over UInt64
+        // is exact, and the exhaustion policy is explicit rather than latent.
+        precondition(n < 1_000_000_000_000, "MockProvider identifier space exhausted at \(n)")
+        let uuid = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012llu", UInt64(n)))!
+        // Zero-padded so lexicographic order matches creation order; otherwise
+        // `item-10` sorts before `item-2` and paging order surprises callers.
+        return (uuid, RemoteItemID(String(format: "item-%012llu", UInt64(n))))
     }
 
     /// Enforces the manifest, then any scheduled fault, then latency.
@@ -152,9 +160,25 @@ public actor MockProvider: StorageProvider {
     /// Order matters: an unsupported operation is refused BEFORE a fault is
     /// consumed, because §151 requires unsupported operations to fail cleanly
     /// and predictably regardless of what else is scheduled.
-    private func begin(_ operation: ProviderOperation) async throws {
+    /// Returns the zero-based index of THIS call.
+    ///
+    /// Returning the index matters: with non-zero latency the actor suspends,
+    /// and two concurrent renames could both increment the counter before
+    /// either resumed, then both read the same final value and issue identical
+    /// metadata generations — making `metadataDiffers` wrongly report `false`.
+    /// Cross-review R-003 found this. Each caller now carries its own ticket
+    /// across the suspension.
+    @discardableResult
+    private func begin(_ operation: ProviderOperation, mutating: Bool = false) async throws -> Int {
         guard configuration.manifest.supports(operation) else {
             throw ProviderError.unsupportedOperation(operation)
+        }
+        // §178: a capability may be declared while the lifecycle state forbids
+        // using it for mutation. `containers` covers both listing and creation,
+        // so the operation name alone cannot decide this — the call site says
+        // whether it is mutating.
+        if mutating, !configuration.manifest.supportState.permitsWrites {
+            throw ProviderError.permissionDenied
         }
         let index = callCounts[operation, default: 0]
         callCounts[operation] = index + 1
@@ -163,8 +187,11 @@ public actor MockProvider: StorageProvider {
             throw fault.error
         }
         if configuration.latency > .zero {
-            try? await Task.sleep(for: configuration.latency)
+            // Cancellation is propagated, not swallowed: a cancelled upload
+            // must not proceed to mutate state.
+            try await Task.sleep(for: configuration.latency)
         }
+        return index
     }
 
     private func checksum(_ data: Data) -> String? {
@@ -178,18 +205,43 @@ public actor MockProvider: StorageProvider {
 
     public func listContainer(_ container: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
         try await begin(.containers)
+        if let container { try requireContainer(container) }
+
+        // A malformed or negative token used to restart silently at zero, and
+        // "-1" produced an invalid array index. It is now refused: a token that
+        // did not come from this provider is an error, not a fresh start.
+        var offset = 0
+        if let pageToken {
+            guard let parsed = Int(pageToken), parsed >= 0 else {
+                throw ProviderError.invalidPageToken(pageToken)
+            }
+            offset = parsed
+        }
+
         let children = items.values
             .filter { $0.parentRemoteID == container }
             .sorted { $0.remoteID.rawValue < $1.remoteID.rawValue }   // stable order
-        let offset = pageToken.flatMap(Int.init) ?? 0
-        guard offset <= children.count else { throw ProviderError.notFound(RemoteItemID(pageToken ?? "")) }
-        let slice = Array(children[offset..<min(offset + configuration.pageSize, children.count)])
-        let next = offset + slice.count
+
+        guard offset <= children.count else { throw ProviderError.invalidPageToken(pageToken ?? "") }
+        // Computed from the remaining count so `offset + pageSize` cannot overflow.
+        let take = min(configuration.pageSize, children.count - offset)
+        let slice = Array(children[offset..<(offset + take)])
+        let next = offset + take
         return ItemPage(items: slice, nextPageToken: next < children.count ? String(next) : nil)
     }
 
+    /// A parent must exist and must actually be a container.
+    ///
+    /// Without this, an upload beneath a nonexistent identifier succeeded and a
+    /// FILE could serve as a parent, producing items unreachable by any listing
+    /// while still consuming quota. Cross-review R-003.
+    private func requireContainer(_ id: RemoteItemID) throws {
+        guard let parent = items[id] else { throw ProviderError.notFound(id) }
+        guard parent.kind == .container else { throw ProviderError.conflict(id) }
+    }
+
     public func upload(_ data: Data, name: String, to container: RemoteItemID?) async throws -> RemoteItem {
-        try await begin(.upload)
+        try await begin(.upload, mutating: true)
         if name.isEmpty { throw ProviderError.invalidName(name) }
         if let maximum = configuration.maximumItemBytes, Int64(data.count) > maximum {
             throw ProviderError.itemTooLarge(limitInBytes: maximum)
@@ -197,11 +249,15 @@ public actor MockProvider: StorageProvider {
         if let total = configuration.totalQuotaBytes, usedBytes + Int64(data.count) > total {
             throw ProviderError.quotaExceeded
         }
-        // A provider without nested folders cannot place an item inside another
-        // container. Refused explicitly rather than silently flattening.
-        if container != nil, !configuration.manifest.supports(.nestedFolders),
-           let parent = container, items[parent]?.parentRemoteID != nil {
-            throw ProviderError.unsupportedOperation(.nestedFolders)
+        if let container {
+            try requireContainer(container)
+            // A provider without nested folders cannot place an item inside a
+            // container that is itself nested. Refused explicitly rather than
+            // silently flattening, which would lose the user's structure.
+            if !configuration.manifest.supports(.nestedFolders),
+               items[container]?.parentRemoteID != nil {
+                throw ProviderError.unsupportedOperation(.nestedFolders)
+            }
         }
         let (uuid, remoteID) = nextIdentity()
         let item = RemoteItem(
@@ -224,7 +280,7 @@ public actor MockProvider: StorageProvider {
     }
 
     public func rename(_ item: RemoteItemID, to newName: String) async throws -> RemoteItem {
-        try await begin(.rename)
+        let ticket = try await begin(.rename, mutating: true)
         guard let existing = items[item] else { throw ProviderError.notFound(item) }
         if newName.isEmpty { throw ProviderError.invalidName(newName) }
         // A rename changes metadata only. The content generation MUST NOT move,
@@ -234,7 +290,7 @@ public actor MockProvider: StorageProvider {
             remoteID: existing.remoteID, parentRemoteID: existing.parentRemoteID,
             kind: existing.kind, name: newName, sizeInBytes: existing.sizeInBytes,
             contentGeneration: existing.contentGeneration,
-            metadataGeneration: Generation("m-\(existing.remoteID.rawValue)-\(callCounts[.rename, default: 0])"),
+            metadataGeneration: Generation("m-\(existing.remoteID.rawValue)-\(ticket + 1)"),
             remoteChecksum: existing.remoteChecksum
         )
         items[item] = renamed
@@ -242,16 +298,30 @@ public actor MockProvider: StorageProvider {
     }
 
     public func delete(_ item: RemoteItemID) async throws {
-        try await begin(.delete)
-        guard items.removeValue(forKey: item) != nil else { throw ProviderError.notFound(item) }
+        try await begin(.delete, mutating: true)
+        guard let existing = items[item] else { throw ProviderError.notFound(item) }
+
+        // Deleting a container that still has contents used to remove only the
+        // parent, orphaning its descendants: unreachable by any listing, yet
+        // still consuming quota. Refused explicitly rather than deleted
+        // recursively — §80 prefers the cautious option, and a recursive delete
+        // is exactly the kind of silent bulk destruction §79 guards against.
+        if existing.kind == .container, items.values.contains(where: { $0.parentRemoteID == item }) {
+            throw ProviderError.conflict(item)
+        }
+
+        items.removeValue(forKey: item)
         contents.removeValue(forKey: item)
     }
 
     public func createContainer(named name: String, in parent: RemoteItemID?) async throws -> RemoteItem {
-        try await begin(.containers)
+        try await begin(.containers, mutating: true)
         if name.isEmpty { throw ProviderError.invalidName(name) }
-        if parent != nil, !configuration.manifest.supports(.nestedFolders) {
-            throw ProviderError.unsupportedOperation(.nestedFolders)
+        if let parent {
+            try requireContainer(parent)
+            if !configuration.manifest.supports(.nestedFolders) {
+                throw ProviderError.unsupportedOperation(.nestedFolders)
+            }
         }
         let (uuid, remoteID) = nextIdentity()
         let container = RemoteItem(

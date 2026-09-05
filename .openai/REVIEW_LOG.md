@@ -139,6 +139,85 @@ for it. That is the argument for §249 in one example.
 
 ---
 
+## R-003 — The Swift platform code
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI 0.153.2, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | `Sources/CloudMappedCore/`, `Sources/CloudMappedTestSupport/`, `Tests/` — code only |
+| **Findings** | 14 raised, 14 accepted |
+
+The most valuable review so far, because it found defects in *executing code*
+rather than in prose. **Five were confirmed empirically before being fixed** —
+one by crashing the test process.
+
+### Confirmed by probe, then fixed
+
+| # | Defect | Probe result |
+|---|---|---|
+| 9 | `CapabilityDecision(verdicts: [])` reported **allowed**. `allSatisfy` over an empty array is `true` | `isAllowed = true` |
+| 10 | A provider source asked about *another* provider's name abstained as `.allow`, silently removing the provider veto | `provider.s3.delete → allow` |
+| 11 | `permitsReads` was never consulted, so a **retired** provider still authorised downloads | `retired → allow` |
+| 3 | `paused` reported no outstanding provider effect, though `transferring → paused` is legal and a paused multipart still owns a session | `false` |
+| 4 | `ProviderQuota(usedBytes: -1, totalBytes: .max)` **trapped on overflow** | process crash, signal 5 |
+
+Finding 10 is the one worth dwelling on: **a test had blessed the wrong
+behaviour.** The reasoning about `feature.*` neutrality was right and was
+over-applied to other providers' names. The fix distinguishes the two — `feature.*`
+stays neutral because a layer vetoing names it does not adjudicate would switch
+off every runtime feature; a mismatched `provider.*` now fails closed.
+
+### Also fixed
+
+| # | Defect | Fix |
+|---|---|---|
+| 1 | Pagination: `"-1"` produced an invalid index; malformed tokens restarted silently at zero; `pageSize == 0` never advanced; `offset + pageSize` could overflow | Tokens validated and refused via a new `invalidPageToken`; page size validated at construction; slice computed from the remaining count |
+| 2 | Uploading beneath a nonexistent parent succeeded; a **file** could serve as a parent; deleting a non-empty container orphaned its descendants while they still consumed quota | Parents must exist and be containers; non-empty container deletion refused rather than recursive — §80 prefers caution, and silent bulk destruction is what §79 guards against |
+| 5 | **Actor reentrancy:** with latency enabled, two concurrent renames could both increment the call counter before either resumed and issue identical metadata generations, making `metadataDiffers` wrongly report `false` | `begin()` now returns the caller's own ticket, carried across the suspension |
+| 6 | `try?` around `Task.sleep` swallowed cancellation, so a cancelled upload proceeded | Cancellation propagated |
+| 7 | `%012d` formats a C `int` from a Swift `Int` — large sequences could truncate, produce negative text and trap, or repeat a UUID | `%012llu` over `UInt64` with an explicit exhaustion precondition; identifiers zero-padded so lexicographic order matches creation order |
+| 8 | "Unknown never widens" was contractual only — a source could resolve its own unknown to `.allow` | Enforced centrally for `provider` and `platform`, whose rule §3.2 fixes as unconditional deny. Entitlement and policy keep their cached-allow fallback per §144/§148 |
+| 11b | `.containers` covers both listing and creation, so the operation name alone could not gate writes | Call sites declare whether they mutate |
+| 13 | Several tests could not fail | See below |
+
+### Test-quality findings (13), all accepted
+
+- `testNonTerminalStatesAllHaveSomewhereToGo` was **tautological** — it filtered
+  on `isTerminal`, which is *defined* as having no successors. Replaced with an
+  independently stated terminal set.
+- `testVersionAxesAreIndependent` claimed to prove independence and did not; it
+  would have passed with each axis derived from another. Independence cannot be
+  asserted from outside — it is a design rule. The test now honestly pins the
+  declared values instead.
+- `testDeclaredCapabilitiesMatchActualBehaviour` probed only `upload`, against
+  two manifests that both support it. Now probes every callable operation
+  against both a capable and an upload-only provider.
+- The pagination test's `XCTAssertLessThan` did not stop iteration, so a
+  non-terminating provider would have **hung** the suite rather than failed it.
+  Now a bounded loop.
+
+### Deferred to issues, not silently dropped
+
+| # | Finding | Why deferred |
+|---|---|---|
+| 12 | Faults can only fire *before* mutation, so `.indeterminate` always means "nothing was stored" — the dangerous reconciliation case (destination committed, caller timed out) cannot be exercised | Needs fault *phases*, a real API change. Issue #58 |
+| 14 | The manifest advertises `.move`, `.multipart`, resumable transfers and ranges that the protocol exposes no operations for; whole-buffer `Data` also leaves no bounded-memory streaming contract (§67) | A foundational API change that should be made once, deliberately. Issue #59 |
+
+### Confirmed clean
+
+- **No data race, invalid `Sendable` conformance or incorrect `nonisolated`
+  access.** `MockProvider.manifest` safely reads immutable Sendable
+  configuration. The concurrency defects found were reentrancy and scheduling,
+  not races.
+- **Dictionary ordering is clean** — listings sort explicitly by remote ID and
+  quota reduction is order-independent.
+- Within `evaluate`, one denial denies and all four sources evaluate eagerly.
+  Those two rules *were* enforced; completeness and unknown-resolution were not,
+  and now are.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -146,5 +225,5 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 
 | ID | Scope | Raised |
 |---|---|---|
-| R-003 | The §188 documentation set (25 documents) | 2026-09-05 |
-| R-004 | CI and security workflows | pending |
+| R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
+| R-005 | CI and security workflows | pending |

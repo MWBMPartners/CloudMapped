@@ -35,11 +35,20 @@ final class SemanticVersionTests: XCTestCase {
         XCTAssertEqual(SemanticVersion(major: 1, minor: 2, patch: 3).description, "1.2.3")
     }
 
-    /// §13's four version axes must not be coupled. This test exists so that
-    /// anyone tempted to derive one from another has to delete it deliberately.
-    func testVersionAxesAreIndependent() {
-        XCTAssertGreaterThanOrEqual(CloudMappedVersion.integrationProtocol, 1)
-        XCTAssertGreaterThanOrEqual(CloudMappedVersion.providerSpecification, 1)
-        XCTAssertEqual(CloudMappedVersion.runtime, SemanticVersion(major: 0, minor: 0, patch: 0))
+    /// §13's four version axes must not be coupled.
+    ///
+    /// Cross-review R-003 correctly noted that the original version of this
+    /// test claimed to prove independence and did not — it would have passed
+    /// even if each axis were derived from another. Independence cannot be
+    /// asserted from outside; it is a design rule enforced by review and by the
+    /// separate declarations themselves.
+    ///
+    /// What this test *can* honestly do is pin the declared values, so changing
+    /// one is a deliberate act that shows up in a diff rather than drifting.
+    func testDeclaredVersionsArePinned() {
+        XCTAssertEqual(CloudMappedVersion.runtime, SemanticVersion(major: 0, minor: 0, patch: 0),
+                       "no release has been cut")
+        XCTAssertEqual(CloudMappedVersion.integrationProtocol, 1)
+        XCTAssertEqual(CloudMappedVersion.providerSpecification, 1)
     }
 }

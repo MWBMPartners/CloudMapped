@@ -46,8 +46,12 @@ public enum ProviderError: Error, Sendable, Hashable {
     /// prohibited characters (§74).
     case invalidName(String)
     /// An item with that name already exists and the provider refuses to
-    /// overwrite.
+    /// overwrite; or the operation is refused because it would destroy
+    /// structure, such as deleting a container that still has contents.
     case conflict(RemoteItemID?)
+    /// A continuation token that did not come from this provider, or is
+    /// otherwise unusable. Never retried: it will not become valid.
+    case invalidPageToken(String)
     /// A transient fault: network, timeout, or a provider 5xx.
     case transient(underlying: String)
     /// The provider returned data that failed verification (§70). Never retried
@@ -70,7 +74,7 @@ public extension ProviderError {
         case .rateLimited, .transient: true
         case .unsupportedOperation, .notFound, .authenticationRequired,
              .permissionDenied, .quotaExceeded, .itemTooLarge, .invalidName,
-             .conflict, .integrityFailure, .indeterminate:
+             .conflict, .invalidPageToken, .integrityFailure, .indeterminate:
             false
         }
     }

@@ -27,11 +27,21 @@ final class TransferStateTests: XCTestCase {
         }
     }
 
-    func testNonTerminalStatesAllHaveSomewhereToGo() {
-        for state in TransferState.allCases where !state.isTerminal {
+    /// Rewritten after cross-review R-003 pointed out the original was
+    /// tautological: it filtered on `isTerminal`, which is *defined* as having
+    /// no successors, so it could never fail. The terminal set is now stated
+    /// independently, from docs/TRANSFER_MODEL.md §3.2, and the property is
+    /// checked against that.
+    func testExactlyTheExpectedStatesAreTerminal() {
+        let expectedTerminal: Set<TransferState> = [.committed, .terminalFailure, .cancelled]
+        let actualTerminal = Set(TransferState.allCases.filter { $0.ordinarySuccessors.isEmpty })
+        XCTAssertEqual(actualTerminal, expectedTerminal)
+
+        // And every other state must have somewhere to go, or a job strands.
+        for state in TransferState.allCases where !expectedTerminal.contains(state) {
             XCTAssertFalse(
                 state.ordinarySuccessors.isEmpty,
-                "\(state) is non-terminal but has no successors — a job would strand there"
+                "\(state) is not a terminal state but has no successors — a job would strand there"
             )
         }
     }

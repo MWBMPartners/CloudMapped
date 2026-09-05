@@ -75,13 +75,17 @@ final class MockProviderTests: XCTestCase {
         var seen: [RemoteItemID] = []
         var token: String? = nil
         var pages = 0
-        repeat {
+        // A bounded loop, not an assertion inside an unbounded one: cross-review
+        // R-003 noted XCTAssert does not stop iteration, so a provider that
+        // never terminated would have hung the suite rather than failed it.
+        for _ in 0..<20 {
             let page = try await p.listContainer(nil, pageToken: token)
             seen.append(contentsOf: page.items.map(\.remoteID))
-            token = page.nextPageToken
             pages += 1
-            XCTAssertLessThan(pages, 20, "pagination did not terminate")
-        } while token != nil
+            token = page.nextPageToken
+            if token == nil { break }
+        }
+        XCTAssertNil(token, "pagination did not terminate within 20 pages")
 
         XCTAssertEqual(seen.count, 7)
         XCTAssertEqual(Set(seen).count, 7, "an item was returned twice")
@@ -223,15 +227,116 @@ final class MockProviderTests: XCTestCase {
     /// The manifest and the runtime behaviour must agree. A provider that
     /// declares an operation it cannot perform, or refuses one it declares, is
     /// the failure §151's conformance suite exists to catch.
-    func testDeclaredCapabilitiesMatchActualBehaviour() async throws {
+    /// Broadened after cross-review R-003: the original probed only `upload`,
+    /// against two manifests that both support it, so it could not fail.
+    ///
+    /// Every callable operation is now probed against both a capable and an
+    /// upload-only provider, and the manifest must not lie in either direction —
+    /// performing something it does not declare, or refusing something it does.
+    func testDeclaredCapabilitiesMatchActualBehaviourForEveryOperation() async throws {
         for provider in [capable(), uploadOnly()] {
             let m = provider.manifest
-            do {
-                _ = try await provider.upload(bytes("x"), name: "x", to: nil)
-                XCTAssertTrue(m.supports(.upload), "\(m.id) performed an upload it does not declare")
-            } catch ProviderError.unsupportedOperation(.upload) {
-                XCTAssertFalse(m.supports(.upload), "\(m.id) refused an upload it declares")
+            let seed = try? await provider.upload(bytes("seed"), name: "seed.txt", to: nil)
+
+            // (operation, invocation)
+            var probes: [(ProviderOperation, () async throws -> Void)] = [
+                (.upload, { _ = try await provider.upload(self.bytes("p"), name: "p", to: nil) }),
+                (.containers, { _ = try await provider.listContainer(nil, pageToken: nil) }),
+                (.quota, { _ = try await provider.quota() })
+            ]
+            if let seed {
+                probes += [
+                    (.download, { _ = try await provider.download(seed.remoteID) }),
+                    (.rename, { _ = try await provider.rename(seed.remoteID, to: "renamed") }),
+                    (.delete, { try await provider.delete(seed.remoteID) })
+                ]
+            }
+
+            for (operation, invoke) in probes {
+                do {
+                    try await invoke()
+                    XCTAssertTrue(m.supports(operation),
+                                  "\(m.id) performed \(operation) it does not declare")
+                } catch ProviderError.unsupportedOperation(let refused) {
+                    XCTAssertEqual(refused, operation)
+                    XCTAssertFalse(m.supports(operation),
+                                   "\(m.id) refused \(operation) it declares")
+                } catch {
+                    // Any other error is a legitimate operational failure, not a
+                    // capability mismatch — but a DECLARED operation must never
+                    // fail with unsupportedOperation, which is the case above.
+                    XCTAssertTrue(m.supports(operation),
+                                  "\(m.id) failed \(operation) with \(error) but does not declare it")
+                }
             }
         }
+    }
+
+    // MARK: - R-003 regressions
+
+    /// R-003 #1. A negative or malformed token used to restart silently at
+    /// zero, and "-1" produced an invalid array index.
+    func testMalformedPageTokensAreRefused() async throws {
+        let p = capable()
+        _ = try await p.upload(bytes("a"), name: "a", to: nil)
+        for bad in ["-1", "abc", "9999"] {
+            do {
+                _ = try await p.listContainer(nil, pageToken: bad)
+                XCTFail("token \(bad) should have been refused")
+            } catch let error as ProviderError {
+                XCTAssertEqual(error, .invalidPageToken(bad))
+                XCTAssertFalse(error.isRetryable)
+            }
+        }
+    }
+
+    /// R-003 #2. Uploading beneath a nonexistent identifier used to succeed, and
+    /// a FILE could serve as a parent — producing items no listing could reach
+    /// while still consuming quota.
+    func testAParentMustExistAndBeAContainer() async throws {
+        let p = capable()
+        let file = try await p.upload(bytes("x"), name: "x", to: nil)
+
+        do {
+            _ = try await p.upload(bytes("y"), name: "y", to: RemoteItemID("does-not-exist"))
+            XCTFail("upload beneath a nonexistent parent should fail")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .notFound(RemoteItemID("does-not-exist")))
+        }
+
+        do {
+            _ = try await p.upload(bytes("z"), name: "z", to: file.remoteID)
+            XCTFail("a file must not serve as a parent")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .conflict(file.remoteID))
+        }
+    }
+
+    /// R-003 #2. Deleting a non-empty container used to orphan its descendants.
+    func testDeletingANonEmptyContainerIsRefused() async throws {
+        let p = capable()
+        let folder = try await p.createContainer(named: "Folder", in: nil)
+        _ = try await p.upload(bytes("inside"), name: "inside.txt", to: folder.remoteID)
+
+        do {
+            try await p.delete(folder.remoteID)
+            XCTFail("deleting a non-empty container should be refused, not silently orphan its contents")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .conflict(folder.remoteID))
+        }
+
+        let count = await p.itemCount()
+        XCTAssertEqual(count, 2, "nothing should have been removed")
+    }
+
+    /// R-003 #7. Identifiers must sort in creation order, or paging order
+    /// surprises callers once there are ten or more items.
+    func testIdentifiersSortInCreationOrder() async throws {
+        let p = capable { $0.pageSize = 100 }
+        for i in 0..<12 { _ = try await p.upload(bytes("\(i)"), name: "f\(i)", to: nil) }
+        let page = try await p.listContainer(nil, pageToken: nil)
+        let ids = page.items.map(\.remoteID.rawValue)
+        XCTAssertEqual(ids, ids.sorted(), "listing order must be stable and lexicographic")
+        XCTAssertEqual(page.items.count, 12)
     }
 }
