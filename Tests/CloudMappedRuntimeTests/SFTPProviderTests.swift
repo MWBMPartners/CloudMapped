@@ -172,20 +172,62 @@ final class SFTPProviderTests: XCTestCase {
     /// half-written file sitting where the finished one should be — looking
     /// complete and being useless.
     ///
-    /// Proved by watching what actually appears on disk during the upload.
+    /// Proved by watching what actually appears on disk during the upload — and
+    /// the watcher is CHECKED FIRST against a direct write, because a watcher
+    /// that never sees anything passes this test whether the code is right or
+    /// wrong. That control is the difference between a test and a decoration.
     func testAnUploadIsNeverVisibleAtItsFinalNameUntilItIsComplete() async throws {
         let payload = Data(repeating: 0x41, count: 400_000)
-        let watcher = Watcher(path: onDisk("big.bin").path)
-        watcher.start()
 
+        // ---- the control: does the watcher actually see a part-written file? ----
+        let control = onDisk("control.bin")
+        let controlWatcher = Watcher(path: control.path, complete: 400_000)
+        controlWatcher.start()
+        FileManager.default.createFile(atPath: control.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: control)
+        for _ in 0..<50 {
+            try handle.write(contentsOf: Data(repeating: 0x41, count: 8000))
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        try handle.close()
+        controlWatcher.stop()
+        try XCTSkipUnless(controlWatcher.sawItPartWritten,
+                          "the watcher cannot see a part-written file on this machine, so this "
+                          + "test could not prove anything either way")
+        XCTAssertGreaterThan(controlWatcher.samplesTaken, 10,
+                             "the watcher barely ran, so it proves nothing")
+
+        // ---- the real thing ----
+        let watcher = Watcher(path: onDisk("big.bin").path, complete: 400_000)
+        watcher.start()
         _ = try await provider.upload(
             InMemoryPayload(payload), name: "big.bin", to: nil, maximumChunkBytes: 8192)
         watcher.stop()
 
         XCTAssertEqual(try Data(contentsOf: onDisk("big.bin")).count, 400_000)
+        XCTAssertGreaterThan(watcher.samplesTaken, 10,
+                             "the watcher barely ran during the upload, so it proves nothing")
         XCTAssertFalse(watcher.sawItPartWritten,
                        "the destination existed part-written during the upload, so an "
                        + "interruption would have left something that looks complete")
+    }
+
+    /// And while it is being written, the part-finished file IS somewhere —
+    /// under a temporary name, which is what makes the interruption survivable
+    /// rather than merely invisible.
+    func testThePartFinishedUploadExistsUnderATemporaryName() async throws {
+        let seen = NameWatcher(folder: folder)
+        seen.start()
+        _ = try await provider.upload(
+            InMemoryPayload(Data(repeating: 0x42, count: 300_000)),
+            name: "watched.bin", to: nil, maximumChunkBytes: 8192)
+        seen.stop()
+
+        XCTAssertTrue(seen.sawATemporaryName,
+                      "nothing temporary ever appeared, so the upload may have been writing "
+                      + "straight to the final name after all")
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(left, ["watched.bin"], "the temporary name was left behind: \(left)")
     }
 
     /// And the temporary file is cleared up, so a failed upload does not leave
@@ -392,23 +434,34 @@ final class SFTPProviderTests: XCTestCase {
 }
 
 /// Watches a path and notes whether it ever existed part-written.
+///
+/// Counts its own samples as well, because a watcher that barely ran would
+/// report "never saw it part-written" for a file that was written straight to
+/// its final name — and that answer looks identical to the right one.
 private final class Watcher: @unchecked Sendable {
     private let path: String
+    private let complete: Int
     private let lock = NSLock()
     private var partWritten = false
+    private var samples = 0
     private var running = true
 
-    init(path: String) { self.path = path }
+    init(path: String, complete: Int) {
+        self.path = path
+        self.complete = complete
+    }
 
     func start() {
         Thread { [self] in
             while true {
                 lock.lock(); let carryOn = running; lock.unlock()
                 if !carryOn { break }
-                if let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size],
-                   let bytes = (size as? NSNumber)?.intValue, bytes > 0, bytes < 400_000 {
-                    lock.lock(); partWritten = true; lock.unlock()
-                }
+                let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size]
+                let bytes = (size as? NSNumber)?.intValue
+                lock.lock()
+                samples += 1
+                if let bytes, bytes > 0, bytes < complete { partWritten = true }
+                lock.unlock()
                 usleep(200)
             }
         }.start()
@@ -416,6 +469,34 @@ private final class Watcher: @unchecked Sendable {
 
     func stop() { lock.lock(); running = false; lock.unlock() }
     var sawItPartWritten: Bool { lock.lock(); defer { lock.unlock() }; return partWritten }
+    var samplesTaken: Int { lock.lock(); defer { lock.unlock() }; return samples }
+}
+
+/// Watches a folder and notes whether anything temporary ever appeared.
+private final class NameWatcher: @unchecked Sendable {
+    private let folder: URL
+    private let lock = NSLock()
+    private var sawTemporary = false
+    private var running = true
+
+    init(folder: URL) { self.folder = folder }
+
+    func start() {
+        Thread { [self] in
+            while true {
+                lock.lock(); let carryOn = running; lock.unlock()
+                if !carryOn { break }
+                let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+                if names.contains(where: { $0.contains("cloudmapped") }) {
+                    lock.lock(); sawTemporary = true; lock.unlock()
+                }
+                usleep(200)
+            }
+        }.start()
+    }
+
+    func stop() { lock.lock(); running = false; lock.unlock() }
+    var sawATemporaryName: Bool { lock.lock(); defer { lock.unlock() }; return sawTemporary }
 }
 
 /// Claims one length and delivers less, so the failure path can be exercised.

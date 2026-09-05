@@ -167,7 +167,7 @@ public struct SFTPProvider: StorageProvider {
         }
 
         let items = try await entries(batch, inFolder: container)
-        let token = await openListings.remember(handle)
+        let token = await openListings.remember(handle, closingOldWith: talk)
         return ItemPage(items: items, nextPageToken: token)
     }
 
@@ -348,18 +348,30 @@ public struct SFTPProvider: StorageProvider {
         let talk = self.talk
         let start = range?.lowerBound ?? 0
         let stop = range?.upperBound
-        let position = ReadPosition(offset: UInt64(start))
+
+        // THE OPEN FILE IS LET GO OF WHEN THE READER IS, not only when the
+        // reader reaches the end.
+        //
+        // A caller that stops part-way through a download — because the user
+        // cancelled, or something failed further along — would otherwise leave
+        // the server holding a file open with nothing to close it. A server
+        // keeps only so many open at once, so enough abandoned downloads and a
+        // long-running app can no longer read anything at all. Tying the closing
+        // to the reader's own lifetime means it happens either way.
+        let open = OpenFile(handle: handle, talk: talk)
 
         return PayloadStream(
             totalBytes: attributes.sizeInBytes.map(Int64.init),
             servedRange: range,
             bytes: ByteChunks {
-                {
+                // A fresh position per reading, so two readings of the same
+                // stream cannot advance each other's offset and interleave into
+                // a jumbled file.
+                let position = ReadPosition(offset: UInt64(start))
+                return {
                     let from = await position.next()
                     if let stop, from >= UInt64(stop) {
-                        try? await talk.askExpectingSuccess {
-                            SFTPRequest.close(id: $0, handle: handle)
-                        }
+                        await open.finished()
                         return nil
                     }
                     // Never more than what was asked for. Reading past the end of
@@ -368,17 +380,36 @@ public struct SFTPProvider: StorageProvider {
                     var want: UInt32 = 32768
                     if let stop { want = UInt32(min(UInt64(want), UInt64(stop) - from)) }
 
-                    let piece = try await talk.askForBytes {
-                        SFTPRequest.read(id: $0, handle: handle, offset: from, length: want)
-                    }
-                    guard let piece, !piece.isEmpty else {
-                        try? await talk.askExpectingSuccess {
-                            SFTPRequest.close(id: $0, handle: handle)
+                    // A SHORT READ IS ALLOWED AND IS NOT THE END.
+                    //
+                    // The protocol lets a server return fewer bytes than asked
+                    // for, and the end of a file is announced separately. An
+                    // empty answer that is not the end is odd — but treating it
+                    // as the end would silently truncate the file, so it is
+                    // retried a few times and then reported rather than
+                    // swallowed.
+                    for attempt in 0..<4 {
+                        let piece = try await talk.askForBytes {
+                            SFTPRequest.read(id: $0, handle: open.handle,
+                                             offset: from, length: want)
                         }
-                        return nil
+                        guard let piece else {
+                            await open.finished()       // the end, properly announced
+                            return nil
+                        }
+                        if !piece.isEmpty {
+                            await position.advance(by: UInt64(piece.count))
+                            return Data(piece)
+                        }
+                        if attempt == 3 {
+                            await open.finished()
+                            throw ProviderError.integrityFailure(
+                                detail: "the server kept returning nothing without saying the "
+                                    + "file had ended; stopping rather than silently truncating")
+                        }
                     }
-                    await position.advance(by: UInt64(piece.count))
-                    return Data(piece)
+                    await open.finished()
+                    return nil
                 }
             })
     }
@@ -583,6 +614,50 @@ public struct SFTPProvider: StorageProvider {
     }
 }
 
+/// An open file at the server, closed when nothing refers to it any more.
+///
+/// The closing has to happen even when a caller abandons a download part-way,
+/// which is why it is tied to this object's lifetime rather than to reaching the
+/// end of the file.
+private final class OpenFile: @unchecked Sendable {
+    let handle: [UInt8]
+    private let talk: SFTPConversation
+    private let lock = NSLock()
+    private var alreadyClosed = false
+
+    init(handle: [UInt8], talk: SFTPConversation) {
+        self.handle = handle
+        self.talk = talk
+    }
+
+    func finished() async {
+        // The claiming is a separate, non-async step: a lock must not be held
+        // across waiting, because the thread that took it may not be the one
+        // that comes back — and Swift now refuses to compile that mistake.
+        guard claimTheClosing() else { return }
+        try? await talk.askExpectingSuccess { SFTPRequest.close(id: $0, handle: handle) }
+    }
+
+    /// Returns true for whoever gets to do the closing, and false for everybody
+    /// after them. Closing twice would send a second close for a handle the
+    /// server has already forgotten.
+    private func claimTheClosing() -> Bool {
+        lock.withLock {
+            defer { alreadyClosed = true }
+            return !alreadyClosed
+        }
+    }
+
+    deinit {
+        guard claimTheClosing() else { return }
+        // The reader went away without finishing. Closing is still the right
+        // thing, and it cannot wait for anybody.
+        let handle = self.handle
+        let talk = self.talk
+        Task { try? await talk.askExpectingSuccess { SFTPRequest.close(id: $0, handle: handle) } }
+    }
+}
+
 /// Where a download has got to.
 private actor ReadPosition {
     private var offset: UInt64
@@ -603,11 +678,11 @@ private actor OpenListings {
     /// hundreds of half-read listings is a leak.
     private let mostAtOnce = 32
 
-    func remember(_ handle: [UInt8]) -> String {
+    func remember(_ handle: [UInt8], closingOldWith talk: SFTPConversation) async -> String {
         let token = "sftp-listing-" + UUID().uuidString
         byToken[token] = handle
         opened[token] = Date()
-        forgetTheOldestIfCrowded()
+        await forgetTheOldestIfCrowded(closing: talk)
         return token
     }
 
@@ -621,11 +696,18 @@ private actor OpenListings {
         try? await talk.askExpectingSuccess { SFTPRequest.close(id: $0, handle: handle) }
     }
 
-    private func forgetTheOldestIfCrowded() {
-        guard byToken.count > mostAtOnce else { return }
-        let oldest = opened.min { $0.value < $1.value }
-        guard let token = oldest?.key else { return }
-        byToken.removeValue(forKey: token)
-        opened.removeValue(forKey: token)
+    /// Lets go of the oldest listing when there are too many.
+    ///
+    /// **Closes it at the server**, rather than merely forgetting the token. An
+    /// earlier version only forgot, which is worse than doing nothing: the app
+    /// stops being able to close it AND the server goes on holding it, so the
+    /// limit that this exists to respect is reached even sooner.
+    private func forgetTheOldestIfCrowded(closing talk: SFTPConversation) async {
+        while byToken.count > mostAtOnce {
+            guard let token = opened.min(by: { $0.value < $1.value })?.key,
+                  let handle = byToken.removeValue(forKey: token) else { return }
+            opened.removeValue(forKey: token)
+            try? await talk.askExpectingSuccess { SFTPRequest.close(id: $0, handle: handle) }
+        }
     }
 }
