@@ -5,9 +5,21 @@
 **Goal:** Foundation stage (§233) — governance, documentation, ADRs, CI and
 GitHub state, before any product code. §259 puts deep provider work last.
 
-**Status:** Foundation complete (22 issues closed). Phase 1 under way: S3 is a
-working provider that passes the shared conformance suite, and the database now
-keeps file identities between runs. 300 tests, CI green.
+**Status:** Foundation complete. Phase 1 well under way. **442 tests, 0
+failures**, all four CI workflows green.
+
+S3 is a complete provider passing the shared conformance suite. The transfer
+engine survives being interrupted at any point — write-ahead record, four honest
+answers to "what happened?", and deletion deliberately absent from the list
+except where proven. A startup sweep resolves what was unfinished. One owner at
+a time per job. Rules for trying again, and for easing off a service having a
+bad time. Downloads carry on from where they stopped — but only when the result
+can be proven afterwards. Uncertainty has somewhere to go other than a guess.
+
+SFTP has started with the piece that matters most: deciding whether the server
+on the other end is really the server. Both gates it raised were answered by the
+owner (D-011, D-012) and `swift-nio-ssh` is now the project's first and only
+external dependency, pinned exactly.
 
 ## Done
 
@@ -45,9 +57,11 @@ keeps file identities between runs. 300 tests, CI green.
 
 ## NEXT
 
-1. **#55 SFTP** — blocked on **OG-10** and **OG-11**. Everything preparatory can
-   proceed: the contract gaps (#66), the conformance page ceiling (#67), the
-   Keychain fix (#68).
+1. **#55 SFTP** — unblocked and started. The host-key trust store is done and
+   tested. Next: the SFTP version-3 message layer, seeded from Citadel's
+   MIT-licensed code and then tested against `/usr/bin/sftp` as the §28 oracle.
+   Citadel's open issue #68 — a ranged read that ignores the length asked for —
+   sits on exactly the primitive `.ranges` depends on, so **test that first**.
 2. **#59** — multipart, resume and move as callable operations. SFTP resumes by
    byte offset and S3 by part number, so an API shaped around one will fit the
    other badly; design it with both in the room.
@@ -66,14 +80,10 @@ for a wiki's first page (#17).
 
 OG-1 Sparkle feed URL · OG-2 intAppsAPI sequencing · OG-3 tier-3 schema ·
 OG-4 Service deployment model · OG-5 **Bunkr scope + ToS** · OG-6 App Group id ·
-OG-7 **Apple Team ID** · OG-8 SDK licence · OG-9 pricing ·
-**OG-10 must RSA-only SFTP servers be reachable?** ·
-**OG-11 accept `swift-nio-ssh` as the first external dependency?**
+OG-7 **Apple Team ID** · OG-8 SDK licence · OG-9 pricing.
 
-**OG-10 and OG-11 are new and they block SFTP.** The research is done and
-[ADR-0016](docs/adr/0016-sftp-natively-in-swift.md) records it: write SFTP
-natively in Swift on Apple's `swift-nio-ssh`, seeding the message layer from
-Citadel's MIT-licensed code. Neither gate may be guessed.
+~~OG-10~~ and ~~OG-11~~ **closed 2026-09-05** — see D-011 (SFTP ships without
+RSA) and D-012 (`swift-nio-ssh` accepted as the first external dependency).
 All are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
 
 ## Decisions
