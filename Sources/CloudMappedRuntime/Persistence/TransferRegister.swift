@@ -41,9 +41,29 @@ public struct RegisteredTransfer: Sendable, Hashable {
     public let createdAt: Date
     public let updatedAt: Date
 
+    /// What the job was doing, and enough about it to pick it up again.
+    ///
+    /// Without this, the list could say a job was unfinished but nothing could
+    /// resume it — "job 4 was interrupted" is useless without knowing what file
+    /// was going where.
+    public let operation: TransferOperation
+    public let targetName: String?
+    public let targetContainer: RemoteItemID?
+    /// What the service called it, once that is known. For an interrupted
+    /// upload it usually is not — the reply carrying it is what went missing.
+    public let targetIdentifier: RemoteItemID?
+    public let sourceSizeBytes: Int64?
+    public let sourceChecksum: String?
+    public let verification: VerificationLevel
+
     public init(
         job: UUID, connection: UUID, item: UUID?, state: TransferState,
-        journalPath: String, createdAt: Date, updatedAt: Date
+        journalPath: String, createdAt: Date, updatedAt: Date,
+        operation: TransferOperation = .upload,
+        targetName: String? = nil, targetContainer: RemoteItemID? = nil,
+        targetIdentifier: RemoteItemID? = nil,
+        sourceSizeBytes: Int64? = nil, sourceChecksum: String? = nil,
+        verification: VerificationLevel = .standard
     ) {
         self.job = job
         self.connection = connection
@@ -52,6 +72,21 @@ public struct RegisteredTransfer: Sendable, Hashable {
         self.journalPath = journalPath
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.operation = operation
+        self.targetName = targetName
+        self.targetContainer = targetContainer
+        self.targetIdentifier = targetIdentifier
+        self.sourceSizeBytes = sourceSizeBytes
+        self.sourceChecksum = sourceChecksum
+        self.verification = verification
+    }
+
+    /// Where the file was supposed to end up, expressed the way reconciliation
+    /// needs to hear it.
+    public var expectedDestination: ExpectedDestination? {
+        if let targetIdentifier { return .knownIdentifier(targetIdentifier) }
+        if let targetName { return .nameInFolder(name: targetName, folder: targetContainer) }
+        return nil
     }
 }
 
@@ -65,21 +100,34 @@ public actor TransferRegister {
     /// Adds a transfer, or updates one already listed.
     public func record(
         job: UUID, connection: UUID, item: UUID? = nil, state: TransferState,
-        journalPath: String, at moment: Date = Date()
+        journalPath: String, at moment: Date = Date(),
+        operation: TransferOperation = .upload,
+        targetName: String? = nil, targetContainer: RemoteItemID? = nil,
+        targetIdentifier: RemoteItemID? = nil,
+        sourceSizeBytes: Int64? = nil, sourceChecksum: String? = nil,
+        verification: VerificationLevel = .standard
     ) throws {
         let stamp = Int64(moment.timeIntervalSince1970)
         try store.run("""
-            INSERT INTO transfers (job, connection, item, state, journal_path, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO transfers (
+                job, connection, item, state, journal_path, created_at, updated_at,
+                operation, target_name, target_container, target_identifier,
+                source_size_bytes, source_checksum, verification)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(job) DO UPDATE SET
-                item         = excluded.item,
-                state        = excluded.state,
-                journal_path = excluded.journal_path,
-                updated_at   = excluded.updated_at;
+                item              = excluded.item,
+                state             = excluded.state,
+                journal_path      = excluded.journal_path,
+                updated_at        = excluded.updated_at,
+                target_identifier = excluded.target_identifier;
             """, [
                 .text(job.uuidString), .text(connection.uuidString),
                 .text(item?.uuidString), .text(state.rawValue), .text(journalPath),
                 .integer(stamp), .integer(stamp),
+                .text(operation.rawValue), .text(targetName),
+                .text(targetContainer?.rawValue), .text(targetIdentifier?.rawValue),
+                .integer(sourceSizeBytes), .text(sourceChecksum),
+                .text(verification.rawValue),
             ])
     }
 
@@ -122,7 +170,10 @@ public actor TransferRegister {
     }
 
     private static let columns = """
-        SELECT job, connection, item, state, journal_path, created_at, updated_at FROM transfers
+        SELECT job, connection, item, state, journal_path, created_at, updated_at,
+               operation, target_name, target_container, target_identifier,
+               source_size_bytes, source_checksum, verification
+        FROM transfers
         """
 
     private static func read(_ row: SQLRow) throws -> RegisteredTransfer {
@@ -143,6 +194,13 @@ public actor TransferRegister {
             item: row.text(2).flatMap(UUID.init(uuidString:)),
             state: state, journalPath: path,
             createdAt: Date(timeIntervalSince1970: TimeInterval(row.integer(5) ?? 0)),
-            updatedAt: Date(timeIntervalSince1970: TimeInterval(row.integer(6) ?? 0)))
+            updatedAt: Date(timeIntervalSince1970: TimeInterval(row.integer(6) ?? 0)),
+            operation: row.text(7).flatMap(TransferOperation.init(rawValue:)) ?? .upload,
+            targetName: row.text(8),
+            targetContainer: row.text(9).map { RemoteItemID($0) },
+            targetIdentifier: row.text(10).map { RemoteItemID($0) },
+            sourceSizeBytes: row.integer(11),
+            sourceChecksum: row.text(12),
+            verification: row.text(13).flatMap(VerificationLevel.init(rawValue:)) ?? .standard)
     }
 }

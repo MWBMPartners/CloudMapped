@@ -40,6 +40,7 @@ public enum CloudMappedSchema {
     public static let ledger = MigrationPlanner(migrations: [
         Migration(id: 1, name: "connections, remote items and transfers"),
         Migration(id: 2, name: "one owner at a time for each transfer"),
+        Migration(id: 3, name: "enough about a transfer to pick it up again"),
     ])
 
     /// The version a fresh build produces.
@@ -58,6 +59,7 @@ public enum CloudMappedSchema {
             switch step.id {
             case 1: try applyFirstStep(to: db)
             case 2: try applySecondStep(to: db)
+            case 3: try applyThirdStep(to: db)
             default:
                 // A step in the ledger with no code behind it would advance the
                 // version and change nothing, so the database would claim a
@@ -66,6 +68,30 @@ public enum CloudMappedSchema {
                     "step \(step.id) (\(step.name)) is listed but has no instructions")
             }
         }
+    }
+
+    /// Step 3: enough about a transfer to pick it up again after a crash.
+    ///
+    /// The list of transfers could say a job was unfinished, but not what it was
+    /// doing — so nothing could actually resume it. Knowing "job 4 was
+    /// interrupted" is useless without knowing what file was going where, how
+    /// big it should be, and how carefully the result had to be checked.
+    ///
+    /// Recording the fingerprint here matters most. Without it, recovery cannot
+    /// tell the file it sent from a file of the same name and length that was
+    /// already there — and mistaking the second for the first records a transfer
+    /// that never happened.
+    private static func applyThirdStep(to db: SQLiteStore) throws {
+        try db.execute("ALTER TABLE transfers ADD COLUMN operation TEXT NOT NULL DEFAULT 'upload';")
+        // Where it was going. The name and folder are what we asked for; the
+        // identifier is what the service called it, which for an interrupted
+        // upload is often unknown — that is the whole reason both are kept.
+        try db.execute("ALTER TABLE transfers ADD COLUMN target_name TEXT;")
+        try db.execute("ALTER TABLE transfers ADD COLUMN target_container TEXT;")
+        try db.execute("ALTER TABLE transfers ADD COLUMN target_identifier TEXT;")
+        try db.execute("ALTER TABLE transfers ADD COLUMN source_size_bytes INTEGER;")
+        try db.execute("ALTER TABLE transfers ADD COLUMN source_checksum TEXT;")
+        try db.execute("ALTER TABLE transfers ADD COLUMN verification TEXT NOT NULL DEFAULT 'standard';")
     }
 
     /// Step 2: who currently owns each transfer.

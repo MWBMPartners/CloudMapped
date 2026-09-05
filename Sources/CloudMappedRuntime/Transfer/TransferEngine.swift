@@ -43,6 +43,23 @@ public struct TransferOutcome: Sendable {
     public let finalState: TransferState
     /// Set when a transfer had to be handed to a person rather than finished.
     public let setAsideBecause: String?
+    /// What sending this again would risk, when the answer was "nothing is
+    /// there" and nothing was sent.
+    ///
+    /// Passed on rather than acted on. Whoever sends the file next is better
+    /// placed to weigh it than a tidy-up at startup, which has no source file
+    /// and no idea what else is queued.
+    public let resendRisk: ResendRisk?
+
+    public init(
+        item: RemoteItem?, finalState: TransferState,
+        setAsideBecause: String?, resendRisk: ResendRisk? = nil
+    ) {
+        self.item = item
+        self.finalState = finalState
+        self.setAsideBecause = setAsideBecause
+        self.resendRisk = resendRisk
+    }
 
     public var succeeded: Bool { finalState == .committed }
 }
@@ -329,6 +346,21 @@ public struct TransferEngine: Sendable {
             return TransferOutcome(item: found ?? nil, finalState: .committed, setAsideBecause: nil)
 
         case let .safeToSendAgain(why, risk):
+            guard let resend else {
+                // NOTHING IS BEING SENT HERE, so no risk is being taken — only
+                // noted, for whoever does send it.
+                //
+                // The loose end deliberately STAYS. Whoever picks this up later
+                // must ask the destination again rather than trusting an answer
+                // from minutes or days ago, and leaving the loose end is what
+                // forces them to.
+                try await journal.recoveryTransition(
+                    to: .retryableFailure, reason: "nothing arrived: \(why)")
+                return TransferOutcome(
+                    item: nil, finalState: .retryableFailure,
+                    setAsideBecause: nil, resendRisk: risk)
+            }
+
             // SENDING AGAIN IS NOT AUTOMATICALLY SAFE, even though nothing is
             // there right now.
             //
@@ -347,17 +379,13 @@ public struct TransferEngine: Sendable {
                         + "arrives late")
                 return TransferOutcome(
                     item: nil, finalState: .retryableFailure,
-                    setAsideBecause: "sending again could leave two copies: \(why)")
+                    setAsideBecause: "sending again could leave two copies: \(why)",
+                    resendRisk: risk)
             }
 
             try await journal.resolveOutstanding(
                 loose, as: .failed,
                 because: "the destination confirms nothing arrived: \(why)")
-            guard let resend else {
-                try await journal.recoveryTransition(
-                    to: .retryableFailure, reason: "nothing arrived; ready to send again")
-                return TransferOutcome(item: nil, finalState: .retryableFailure, setAsideBecause: nil)
-            }
             try await journal.recoveryTransition(to: .transferring, reason: "sending again")
 
             let item: RemoteItem

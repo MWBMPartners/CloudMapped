@@ -49,8 +49,10 @@ final class JobLeaseTests: XCTestCase {
 
     // MARK: - The schema
 
-    func testTheSecondStepIsAppliedAndTheDatabaseKnowsIt() throws {
-        XCTAssertEqual(try store.schemaVersion, 2)
+    /// Compared against the current version rather than a number written here,
+    /// so adding a step does not break a test about ownership.
+    func testTheOwnershipColumnsExistAndTheDatabaseIsUpToDate() throws {
+        XCTAssertEqual(try store.schemaVersion, CloudMappedSchema.currentVersion)
         XCTAssertEqual(try store.integrityProblems(), [])
         let columns = try store.query("SELECT name FROM pragma_table_info('transfers');") {
             $0.text(0) ?? ""
