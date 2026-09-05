@@ -54,6 +54,35 @@ public struct HTTPReply: Sendable, Hashable {
 /// be tested without a network.
 public protocol HTTPSending: Sendable {
     func send(_ request: S3Request, body: Data) async throws -> HTTPReply
+
+    /// Sends a request and hands back the reply's headers immediately, with the
+    /// body arriving in pieces afterwards.
+    ///
+    /// This exists for downloads. A download can be far larger than memory, so
+    /// waiting for the whole thing before returning would defeat §67's promise
+    /// that a large file never has to fit in memory. Everything else in S3 has
+    /// small replies and uses ``send(_:body:)``.
+    func stream(
+        _ request: S3Request, body: Data
+    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>)
+}
+
+public extension HTTPSending {
+    /// The obvious fallback: fetch it all, then hand it over in one piece.
+    ///
+    /// Correct but not bounded, so it is only appropriate for a sender whose
+    /// replies are known to be small — which is true of every test stand-in.
+    /// The real sender overrides this.
+    func stream(
+        _ request: S3Request, body: Data
+    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+        let reply = try await send(request, body: body)
+        let payload = reply.body
+        return (reply, AsyncThrowingStream { continuation in
+            if !payload.isEmpty { continuation.yield(payload) }
+            continuation.finish()
+        })
+    }
 }
 
 /// Reads S3's replies and turns them into either a result or a clear error.
@@ -102,16 +131,75 @@ public struct S3Transport: Sendable {
             throw S3ErrorMapping.transportError(error, requestWasSent: true)
         }
 
-        let code = Self.errorCode(in: reply.body)
-        let retryAfter = reply.header("Retry-After").flatMap(TimeInterval.init)
+        try Self.rejectIfItWentWrong(reply, operation: operation, item: item)
+        return reply
+    }
 
+    /// The same thing, but for downloads: the reply's headers come back at once
+    /// and the body arrives in pieces.
+    ///
+    /// A failure still has to be classified, and the explanation for a failure
+    /// lives in the body — so on anything other than a success the body IS
+    /// collected first, bounded by ``S3XML/maximumBytes``. That is safe because
+    /// an S3 error reply is a few hundred bytes; it is only the successful
+    /// downloads that are large.
+    public func performStreaming(
+        method: String,
+        key: String,
+        query: [(name: String, value: String)] = [],
+        extraHeaders: [String: String] = [:],
+        credentials: AWSSignatureV4.Credentials,
+        operation: ProviderOperation,
+        item: RemoteItemID? = nil,
+        at date: Date
+    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+        let request = builder.build(
+            method: method, key: key, query: query, payload: Data(),
+            extraHeaders: extraHeaders, credentials: credentials, at: date)
+
+        let reply: HTTPReply
+        let bytes: AsyncThrowingStream<Data, Error>
+        do {
+            (reply, bytes) = try await sender.stream(request, body: Data())
+        } catch let error as ProviderError {
+            throw error
+        } catch {
+            // A download that never answered changed nothing at the provider,
+            // but this method is shared, so the conservative reading applies.
+            throw S3ErrorMapping.transportError(error, requestWasSent: true)
+        }
+
+        guard (200..<300).contains(reply.status) else {
+            var explanation = Data()
+            for try await chunk in bytes where explanation.count < S3XML.maximumBytes {
+                explanation.append(chunk)
+            }
+            let carrying = HTTPReply(status: reply.status, headers: reply.headers, body: explanation)
+            try Self.rejectIfItWentWrong(carrying, operation: operation, item: item)
+            // Reaching here would mean a non-success status the mapping had no
+            // opinion about, which should be impossible — but silently returning
+            // it as a success is exactly the mistake this file exists to avoid.
+            throw ProviderError.transient(underlying: "unclassified HTTP \(reply.status)")
+        }
+        return (reply, bytes)
+    }
+
+    /// Turns a reply into an error, when it is one.
+    ///
+    /// Shared by both paths on purpose. Two copies of this logic would drift,
+    /// and the half that drifted would be the one that lets a failed upload look
+    /// like a finished one.
+    static func rejectIfItWentWrong(
+        _ reply: HTTPReply, operation: ProviderOperation, item: RemoteItemID?
+    ) throws {
+        let code = errorCode(in: reply.body)
+        let retryAfter = reply.header("Retry-After").flatMap(TimeInterval.init)
         if let problem = S3ErrorMapping.error(
             status: reply.status, errorCode: code, retryAfter: retryAfter,
             operation: operation, item: item
         ) {
             throw problem
         }
-        return reply
     }
 
     /// Pulls the `<Code>` value out of an S3 error reply.
@@ -159,4 +247,61 @@ public struct URLSessionSender: HTTPSending {
         }
         return HTTPReply(status: http.statusCode, headers: headers, body: data)
     }
+
+    /// The genuinely streaming path, used for downloads.
+    ///
+    /// Apple hands bytes over one at a time; they are gathered into pieces of a
+    /// fixed size before being passed on, because yielding a single byte at a
+    /// time would be correct but painfully slow.
+    public func stream(
+        _ request: S3Request, body: Data
+    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+        var urlRequest = URLRequest(url: request.url)
+        urlRequest.httpMethod = request.method
+        for (name, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: name)
+        }
+        if !body.isEmpty { urlRequest.httpBody = body }
+
+        let (asyncBytes, response) = try await session.bytes(for: urlRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderError.transient(underlying: "the reply was not an HTTP response")
+        }
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            if let name = key as? String, let text = value as? String { headers[name] = text }
+        }
+        // The body is deliberately EMPTY here. It has not arrived yet, and
+        // putting a partial one in would invite code to judge the reply on it.
+        let reply = HTTPReply(status: http.statusCode, headers: headers, body: Data())
+
+        let pieces = AsyncThrowingStream<Data, Error> { continuation in
+            let task = Task {
+                do {
+                    var buffer = Data()
+                    buffer.reserveCapacity(Self.pieceBytes)
+                    for try await byte in asyncBytes {
+                        buffer.append(byte)
+                        if buffer.count >= Self.pieceBytes {
+                            continuation.yield(buffer)
+                            buffer.removeAll(keepingCapacity: true)
+                        }
+                    }
+                    if !buffer.isEmpty { continuation.yield(buffer) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            // Cancelling the reader when nobody is listening any more is what
+            // makes §68's "a download can be cancelled" true rather than a claim.
+            continuation.onTermination = { _ in task.cancel() }
+        }
+        return (reply, pieces)
+    }
+
+    /// How much is gathered before passing bytes on. 64 KiB is the usual
+    /// compromise: small enough to keep memory flat, large enough that the
+    /// per-piece overhead disappears.
+    private static let pieceBytes = 64 * 1024
 }

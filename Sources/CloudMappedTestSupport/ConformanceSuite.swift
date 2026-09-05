@@ -160,11 +160,15 @@ public enum ConformanceSuite {
 
         // ---- upload ---------------------------------------------------------
         var uploaded: RemoteItem?
+        /// The same item, as it stands after any rename. The probes that follow
+        /// a rename have to address the item where it actually is.
+        var current: RemoteItem?
         var uploadedIDs: [RemoteItemID] = []
         await check("upload accepts a small payload", .upload) {
             let item = try await provider.upload(
                 InMemoryPayload("conformance"), name: "conformance.txt", to: nil, maximumChunkBytes: 4096)
             uploaded = item
+            current = item
             uploadedIDs.append(item.remoteID)
         }
 
@@ -225,6 +229,38 @@ public enum ConformanceSuite {
             }
         }
 
+        // ---- ranges (§68) ---------------------------------------------------
+        // ORDER MATTERS, and it was wrong. This ran after the rename and the
+        // delete, by which point the fixture it asks for no longer exists — so
+        // for any provider whose delete actually works, the probe could only
+        // ever report "inconclusive". A check that cannot pass is not a check.
+        // It now runs while the fixture is still there.
+        if let item = uploaded, manifest.supports(.ranges) {
+            await check("a ranged download serves only the requested bytes", .ranges) {
+                guard let range = ByteRange(lowerBound: 2, upperBound: 6) else {
+                    throw ConformanceFailure("could not construct a range")
+                }
+                let stream = try await provider.download(item.remoteID, range: range)
+                let data = try await stream.collect(limit: 1 << 20)
+                guard data.count == 4 else {
+                    throw ConformanceFailure("asked for 4 bytes, received \(data.count)")
+                }
+                guard let served = stream.servedRange else {
+                    throw ConformanceFailure("a ranged response did not report which range it served")
+                }
+                guard served.count == Int64(data.count) else {
+                    throw ConformanceFailure("servedRange \(served) disagrees with the \(data.count) bytes returned")
+                }
+                guard served.lowerBound == range.lowerBound else {
+                    throw ConformanceFailure(
+                        "asked for \(range) but was served \(served); a resumed transfer built on that "
+                        + "would write the wrong bytes into the right place")
+                }
+            }
+        } else if uploaded != nil {
+            record("a ranged download serves only the requested bytes", .ranges, .correctlyRefused)
+        }
+
         // ---- rename ---------------------------------------------------------
         if let item = uploaded {
             await check("rename changes metadata but not content generation", .rename) {
@@ -239,6 +275,12 @@ public enum ConformanceSuite {
                 guard renamed.id == item.id else {
                     throw ConformanceFailure("rename changed the item identity — a rename is not a replacement (§73)")
                 }
+                // Remembered so the delete probe below acts on the item as it
+                // now stands. It used to delete the PRE-rename identifier,
+                // which for a working provider names something that no longer
+                // exists — so "delete removes the item" passed without deleting
+                // anything.
+                current = renamed
                 // The other half of §72, previously unchecked: metadata DID move.
                 // A provider whose generations never change defeats change
                 // detection entirely, and would have passed.
@@ -260,7 +302,7 @@ public enum ConformanceSuite {
         }
 
         // ---- delete ---------------------------------------------------------
-        if let item = uploaded {
+        if let item = current {
             await check("delete removes the item", .delete) {
                 try await provider.delete(item.remoteID)
                 do {
@@ -272,28 +314,6 @@ public enum ConformanceSuite {
                     // A provider without download cannot prove this; acceptable.
                 }
             }
-        }
-
-        // ---- ranges (§68) ---------------------------------------------------
-        if let item = uploaded, manifest.supports(.ranges) {
-            await check("a ranged download serves only the requested bytes", .ranges) {
-                guard let range = ByteRange(lowerBound: 2, upperBound: 6) else {
-                    throw ConformanceFailure("could not construct a range")
-                }
-                let stream = try await provider.download(item.remoteID, range: range)
-                let data = try await stream.collect(limit: 1 << 20)
-                guard data.count == 4 else {
-                    throw ConformanceFailure("asked for 4 bytes, received \(data.count)")
-                }
-                guard let served = stream.servedRange else {
-                    throw ConformanceFailure("a ranged response did not report which range it served")
-                }
-                guard served.count == Int64(data.count) else {
-                    throw ConformanceFailure("servedRange \(served) disagrees with the \(data.count) bytes returned")
-                }
-            }
-        } else if uploaded != nil {
-            record("a ranged download serves only the requested bytes", .ranges, .correctlyRefused)
         }
 
         // ---- container creation ---------------------------------------------
