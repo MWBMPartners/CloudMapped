@@ -20,6 +20,12 @@
 #   It is allowlisted by its exact all-zero body, NOT by file path. Exempting
 #   the whole workflow would mean a real secret added to it later goes unnoticed,
 #   which is precisely the kind of quiet coverage hole this file exists to avoid.
+#
+#   THE SAME PRINCIPLE APPLIES TO EVERY ENTRY BELOW. Each is matched by something
+#   that PROVES there is no key there - an interpolation marker, a closing
+#   quote, an obviously fake body. None of them exempts a file or a folder,
+#   because a real key added to an exempt file would then go unnoticed, and the
+#   file most likely to gain one is the one about reading keys.
 # =============================================================================
 
 title = "CloudMapped"
@@ -36,4 +42,45 @@ content so that only this exact fixture is exempt.
 """
 regexes = [
   '''MIIEowIBAAKCAQEA0{40,}''',
+]
+
+# -----------------------------------------------------------------------------
+# The SFTP work reads OpenSSH key files, so the marker text a key file begins
+# with appears in the code that looks for it and in tests that build one. None
+# of these is a key.
+#
+# The real keys used in testing are made by `ssh-keygen` while the test runs and
+# deleted afterwards. Nothing of the sort is in the repository, and these
+# entries are written so that if one ever were, it would still be found.
+# -----------------------------------------------------------------------------
+
+[[allowlists]]
+description = """
+A key marker followed immediately by a Swift string interpolation. That
+interpolation is proof the body is computed while the test runs rather than
+written down, so there is nothing here to leak. A real key would have base64 on
+that line.
+"""
+regexes = [
+  '''PRIVATE KEY-----[^A-Za-z0-9+/=]*[\\][(]''',
+]
+
+[[allowlists]]
+description = """
+The obviously fake body used by the test that checks an older-format RSA key is
+named as RSA rather than reported as an unreadable file. Matched by that exact
+body, so only this fixture is exempt.
+"""
+regexes = [
+  '''MIIEowIBAAKCAQEAwhatever''',
+]
+
+[[allowlists]]
+description = """
+The marker text inside the parser that looks for it. It appears as a Swift
+string literal - the marker followed by a closing quote and more code, never by
+base64 - which is what distinguishes recognising a key file from containing one.
+"""
+regexes = [
+  '''PRIVATE KEY-----"''',
 ]
