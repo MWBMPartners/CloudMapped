@@ -1,7 +1,27 @@
 # CloudMapped — standing rules for AI agents
 
-Auto-loaded every session. These are rules, not suggestions. Where a rule cites
-`§N` it refers to the immutable project brief at
+Auto-loaded every session. These are rules, not suggestions.
+
+## 0. Write in plain, everyday English
+
+The owner's standing preference, and it applies to **everything**: replies,
+code comments, commit messages, pull request text, issue text and documentation.
+
+Write the way you would explain something to a capable colleague who does not
+work on this system. Ordinary words. Short sentences. Say *why*, not just
+*what*. When a technical term is genuinely needed, use it and then explain it in
+plain words. More words are fine if they make the meaning clearer.
+
+**This does not lower the standard of the work** — only the way it is explained.
+
+Be honest in the same breath: say what is finished, what is not, what you did
+not check, and what went wrong.
+
+The same preference is set for every project on this computer in
+`~/.claude/CLAUDE.md`, and for Codex in `~/.codex/AGENTS.md` and this repo's
+[`AGENTS.md`](../AGENTS.md). Keep `AGENTS.md` and this file in step.
+
+Where a rule cites `§N` it refers to the immutable project brief at
 [`PROJECT_PLAN_ORIGINAL.md`](PROJECT_PLAN_ORIGINAL.md).
 
 **Read before doing anything substantial:** [`../PROJECT.md`](../PROJECT.md) —
@@ -134,9 +154,20 @@ CI monitoring stay an explicit step.
 
 ## 11. Do not describe unbuilt things as built
 
-There is **no product code yet**, deliberately — §232 requires the documentation
-baseline first and §259 puts deep provider work last. Documentation is written
-in the normative voice. Never imply a feature ships when it does not.
+**What exists today** (keep this honest — it changes, and a stale answer here
+misleads the next session):
+
+- The platform library builds and its tests pass: the capability model, the
+  transfer journal and its crash recovery, the type vocabulary, preflight
+  checks, receipts, a SQLite store, and a deterministic fake provider plus the
+  awkward ones used for testing.
+- The S3 work so far is signing, request building, error classification and
+  multipart planning. **Nothing has ever talked to a real S3 bucket.**
+- The desktop application is a window that says the product is not built yet.
+  There is no Finder integration, no sync, no transfers.
+- Nothing has been signed, notarised or released.
+
+Never imply a feature works when it has not been run against a real service.
 
 This matters beyond tidiness: on 2026-09-03 a sibling team reopened forty issues
 that had been closed as complete but were only scaffolding, and now mandates
