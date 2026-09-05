@@ -209,7 +209,19 @@ public enum ConformanceSuite {
         // that would skip an upload that never happened, and the file would be
         // lost while appearing safe.
         do {
-            let neverWritten = RemoteItemID("conformance-never-written-\(UUID().uuidString)")
+            // BUILT FROM AN IDENTIFIER THE PROVIDER ITSELF ISSUED, where there is
+            // one, rather than invented here.
+            //
+            // Providers do not agree on what an identifier looks like. For object
+            // storage it is a key; for SFTP it is a full path, and a bare name is
+            // not merely absent but malformed — so a made-up one tested the
+            // wrong thing and a correct provider failed a check about not
+            // inventing files. Taking one the provider gave us and pointing it at
+            // a neighbour that was never created asks the intended question in a
+            // way every provider understands.
+            let neverWritten = uploaded.map {
+                RemoteItemID($0.remoteID.rawValue + "-never-written-\(UUID().uuidString)")
+            } ?? RemoteItemID("conformance-never-written-\(UUID().uuidString)")
             let found = try await provider.describe(neverWritten)
             if found == nil {
                 record("describe does not invent something that was never there", nil, .passed)

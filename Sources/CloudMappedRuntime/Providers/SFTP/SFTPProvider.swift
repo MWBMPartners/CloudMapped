@@ -166,27 +166,18 @@ public struct SFTPProvider: StorageProvider {
             return ItemPage(items: [], nextPageToken: nil)
         }
 
-        var items: [RemoteItem] = []
-        for entry in batch {
-            // The current folder and the one above are not contents.
-            let name = entry.filename.displayName
-            if name == "." || name == ".." { continue }
-            // §160: a name from a server is untrusted. One with a separator in
-            // it, or one that steps back up, would take a later operation
-            // somewhere other than this folder.
-            guard entry.filename.isSafeAsASingleName else { continue }
-            guard let full = paths.path(for: entry.filename,
-                                        inside: pageToken == nil ? nil : nil) ?? nil else { continue }
-            _ = full
-            items.append(contentsOf: [])
-        }
-        // Built properly below; the loop above is replaced.
-        items = try await entries(batch, inFolder: container)
-
+        let items = try await entries(batch, inFolder: container)
         let token = await openListings.remember(handle)
         return ItemPage(items: items, nextPageToken: token)
     }
 
+    /// Turns one batch of directory entries into items.
+    ///
+    /// Two things are dropped on purpose. The entries for the current folder and
+    /// the one above are not contents — listing them would have a sync try to
+    /// copy a folder into itself. And §160: a name from a server is untrusted,
+    /// so one with a separator in it, or one that steps back up, is left out
+    /// rather than turned into a path that reaches outside the folder.
     private func entries(
         _ batch: [SFTPDirectoryEntry], inFolder container: RemoteItemID?
     ) async throws -> [RemoteItem] {
