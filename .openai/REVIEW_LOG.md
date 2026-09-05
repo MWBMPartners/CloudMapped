@@ -587,6 +587,76 @@ may be something the user cares about.
 
 ---
 
+## R-010 — The SFTP protocol layer and SSH credential handling
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | `SFTPWire`, `SFTPMessages`, `SFTPFilename`, `SFTPConversation`, `SSHHostKeys`, `SSHServerIdentityCheck`, `SSHPrivateKeyFile`, `SFTPSignIn` and their tests |
+| **Findings** | 11 — 2 high severity, 8 medium, 3 hollow tests (counted within the eleven) |
+| **Disposition** | **All 11 accepted and fixed.** Nothing rejected. |
+| **Evidence** | 549 tests, 0 failures |
+
+### The two that were serious
+
+**Two spellings of one accent merged into a single file.** `SFTPFilename` stores
+bytes and compares by bytes, exactly so that two different files on a server stay
+two different files. But the method that turns those bytes back into the string
+CloudMapped uses as an identity passed readable names through unchanged — and
+Swift compares strings by what they MEAN, not by their bytes. An accent written
+as one character and the same accent written as a letter plus a combining mark
+are different bytes and equal strings. Anything keyed by that form merged them,
+and one of the two files would have disappeared. **The exact defect the type
+exists to prevent, arriving through its own conversion method.**
+
+The rule is now narrower: a name passes through unchanged only when its bytes are
+the single canonical spelling of what it means. Every equivalence class has
+exactly one such spelling, so two names that pass through and compare equal
+really are the same name.
+
+**A changed host key was swallowed and the connection accepted.** Working out the
+verdict and acting on it are two steps, and between them another part of the app
+can record a replacement key. The "unchanged" branch then called `remember`,
+which correctly threw — and a `try?` discarded it, and the connection was
+accepted with the superseded key. Noting a server was seen again now re-checks
+the record in one instruction and refuses if it has moved.
+
+### The rest
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 3 | A valid PREFIX was accepted as a valid message. A status reply with a malformed message field was read as a **successful operation**; a listing carrying more entries than it promised silently dropped the extras; a version reply that ran out mid-extension returned the ones before it | absent and malformed are now different things, and bytes left over after a reply mean it was misread |
+| 4 | An attribute flag we do not recognise was ignored. Every flag says "and then this many more bytes follow", so an unknown one means everything after it is read at the wrong offset — and inside a listing those bytes become the next filename | refused, as the draft requires |
+| 5 | Cancelling left the caller suspended for ever AND its number occupied. Enough of those and every number is taken and nothing can be asked at all. A caller cancelled before asking could still send a delete | a cancellation handler releases both, and cancellation is checked before anything is sent |
+| 6 | The file holds the public half three times and only two were compared, so altering the third went unnoticed. Key material of any length at least 32 was accepted and the first 32 used | all three compared, and the length must be exact |
+| 7 | An ECDSA private value encoded as a negative number was read as though positive, and a file whose stated kind contradicted its curve was accepted, returning a key of a different size from the one it claimed | both refused |
+| 8 | No size limit before reading a chosen file into memory several times over. The file is picked by a person, who can pick anything | checked before reading |
+| 9 | Extended attribute values were read as text, so an unreadable byte became a replacement character — writing them back sent something different from what arrived, and two different values became one | kept as bytes |
+| 10 | Splitting a run of messages removed from the front of a buffer each time, so a batch cost time proportional to the SQUARE of how many there were. A megabyte of the smallest legal messages means tens of gigabytes of shifting, and a server can send exactly that | an index, tidied once at the end |
+
+### The three hollow tests
+
+Allocating the first two hundred request numbers never approaches wraparound, so
+removing the skip-what-is-in-use check would still have passed — the counter is
+now driven all the way round with one number held. The padding test accepted a
+successful parse without checking anything, so removing padding validation
+entirely would have passed — it now requires that a file which parses produces
+the same key, and that one whose bytes really changed was refused. And every
+"truncation" removed the end marker, exercising only the envelope check — a
+line is now dropped from the middle instead.
+
+### What the review confirmed as correct
+
+Every message number, the framing lengths, the field order in every builder,
+LSTAT as 7 and STAT as 17, and the argument order of OpenSSH's replacing rename.
+The escape scheme preserves individual byte sequences including invalid UTF-8.
+No traversal defect from backslashes, trailing dots, reserved names or
+separator-looking Unicode. No double completion of a promise, and no path where
+a credential reaches a command line.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -596,4 +666,4 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 |---|---|---|
 | R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
 | R-005 | CI and security workflows | complete |
-| R-010 | The transfer queue, and the SFTP provider once the dependency decision is made | pending |
+| R-011 | The SFTP connection and the provider conformance, once written | pending |

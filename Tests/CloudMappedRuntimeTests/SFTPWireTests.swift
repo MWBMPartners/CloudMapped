@@ -233,4 +233,90 @@ final class SFTPWireTests: XCTestCase {
                           "\"\(fine)\" is a perfectly ordinary name and was refused")
         }
     }
+
+    // MARK: - R-010
+
+    /// Swift compares text by what it MEANS, not by its bytes. An accent written
+    /// as one character and the same accent written as a letter plus a combining
+    /// mark are equal as text and are two different files on a server.
+    ///
+    /// Anything keyed by the addressable form would have merged them, and one of
+    /// the two files would have disappeared — the exact defect this type exists
+    /// to prevent, arriving through the one method that turns bytes back into
+    /// text.
+    func testTwoSpellingsOfOneAccentDoNotMergeWhenCarriedAsText() {
+        let precomposed = SFTPFilename(bytes: Array("caf\u{00E9}.txt".utf8))
+        let decomposed = SFTPFilename(bytes: Array("cafe\u{0301}.txt".utf8))
+
+        XCTAssertNotEqual(precomposed.bytes, decomposed.bytes,
+                          "this test is pointless if the two are the same bytes")
+        XCTAssertNotEqual(precomposed, decomposed)
+
+        // The carried form is what would be used as a key, so THAT is what must
+        // stay distinct — and Swift's own equality is what would merge them.
+        XCTAssertNotEqual(precomposed.addressableForm, decomposed.addressableForm,
+                          "two different files became one when carried as text")
+        XCTAssertEqual(Set([precomposed.addressableForm, decomposed.addressableForm]).count, 2)
+
+        // And both still come back exactly.
+        XCTAssertEqual(SFTPFilename(addressableForm: precomposed.addressableForm)?.bytes,
+                       precomposed.bytes)
+        XCTAssertEqual(SFTPFilename(addressableForm: decomposed.addressableForm)?.bytes,
+                       decomposed.bytes)
+    }
+
+    /// The common case must still be legible. Escaping every name would be safe
+    /// and would make a database and a log unreadable.
+    func testOrdinaryNamesAreStillCarriedAsPlainText() {
+        for ordinary in ["report.txt", "holiday photo.jpg", "caf\u{00E9}.txt", "日本語.txt",
+                         "مرحبا.txt", "a b+c&d=e.txt"] {
+            XCTAssertEqual(SFTPFilename(ordinary).addressableForm, ordinary,
+                           "\"\(ordinary)\" was escaped when it did not need to be")
+        }
+    }
+
+    /// Splitting a long run of small messages must not cost time proportional to
+    /// the SQUARE of how many there are. A server can send a megabyte of the
+    /// smallest legal messages without breaking any rule.
+    func testAVeryLongRunOfSmallMessagesIsSplitQuickly() {
+        var stream: [UInt8] = []
+        let howMany = 20_000
+        for n in 0..<howMany {
+            var writer = SFTPWriter()
+            writer.writeUInt32(UInt32(n))
+            writer.writeUInt32(0)
+            stream.append(contentsOf: writer.framed(as: SFTPMessageKind.status.rawValue))
+        }
+
+        let started = Date()
+        var framer = SFTPFramer()
+        let found = framer.accept(stream)
+        let took = Date().timeIntervalSince(started)
+
+        XCTAssertEqual(found?.count, howMany)
+        XCTAssertEqual(framer.bytesHeld, 0)
+        // Generous, because a slow machine is not a defect. Quadratic behaviour
+        // at this size is seconds, not milliseconds.
+        XCTAssertLessThan(took, 2.0, "splitting \(howMany) small messages took \(took) seconds")
+    }
+
+    /// Messages arriving in many small pieces must also stay quick, since that
+    /// is what a real connection does.
+    func testManySmallArrivalsDoNotAccumulate() {
+        var framer = SFTPFramer()
+        var total = 0
+        for n in 0..<5000 {
+            var writer = SFTPWriter()
+            writer.writeUInt32(UInt32(n))
+            let message = writer.framed(as: 101)
+            // Split each message across two arrivals, the awkward case.
+            guard let first = framer.accept(Array(message.prefix(3))),
+                  let second = framer.accept(Array(message.dropFirst(3))) else {
+                return XCTFail("the stream was refused")
+            }
+            total += first.count + second.count
+        }
+        XCTAssertEqual(total, 5000)
+        XCTAssertEqual(framer.bytesHeld, 0, "bytes were left over after complete messages")
+    }
 }

@@ -112,6 +112,12 @@ final class SFTPConversationTests: XCTestCase {
     /// A number still in use must never be handed out again. Reusing one matches
     /// the next answer to the wrong question — "here are the bytes you asked
     /// for" landing against a request for something else entirely.
+    ///
+    /// Two hundred questions never come close to the counter wrapping, so this
+    /// only shows that fresh numbers are distinct. The wraparound itself is
+    /// checked separately below — an earlier version had only this test, and
+    /// removing the skip-what-is-in-use check would still have passed it.
+    /// Cross-review R-010.
     func testANumberStillInUseIsNeverHandedOutAgain() async throws {
         let sent = Sent()
         let talk = conversation(sent)
@@ -315,5 +321,94 @@ final class SFTPConversationTests: XCTestCase {
 
         await talk.connectionEnded("finished with")
         for task in tasks { _ = try? await task.value }
+    }
+
+    // MARK: - R-010
+
+    /// The counter wraps. A number still in use must be SKIPPED when it comes
+    /// round again, or the next answer is matched to a question from a previous
+    /// lap — and "here are the bytes you asked for" lands against a request for
+    /// something else entirely.
+    ///
+    /// Checked by driving the counter all the way round, which two hundred
+    /// questions never do.
+    func testANumberThatComesRoundAgainWhileStillInUseIsSkipped() async throws {
+        let sent = Sent()
+        let talk = SFTPConversation(send: { bytes in sent.record(bytes) })
+
+        // One question that is never answered, holding its number.
+        let held = Task { try await talk.ask { SFTPRequest.remove(id: $0, path: SFTPFilename("held")) } }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let heldNumber = try XCTUnwrap(sent.numberIn(0))
+
+        // Now drive the counter round past that number, answering as we go so
+        // nothing else stays outstanding.
+        var handedOut: Set<UInt32> = [heldNumber]
+        var collided = false
+        for _ in 0..<3000 {
+            let before = sent.all.count
+            let one = Task { try await talk.ask { SFTPRequest.remove(id: $0, path: SFTPFilename("x")) } }
+            try await Task.sleep(nanoseconds: 300_000)
+            guard sent.all.count > before, let number = sent.numberIn(sent.all.count - 1) else {
+                one.cancel(); continue
+            }
+            if number == heldNumber { collided = true }
+            handedOut.insert(number)
+            await talk.deliver(.status(requestID: number, code: .ok, message: "", language: ""))
+            _ = try? await one.value
+        }
+
+        XCTAssertFalse(collided, "a number still in use was handed out again")
+        await talk.connectionEnded("finished")
+        _ = try? await held.value
+    }
+
+    /// Cancelling a transfer must actually stop it. Without a cancellation
+    /// handler the caller stays suspended for ever AND its number stays
+    /// occupied — enough of those and every number is taken and nothing can be
+    /// asked at all.
+    func testCancellingAQuestionReleasesTheCallerAndItsNumber() async throws {
+        let sent = Sent()
+        let talk = conversation(sent)
+
+        let waiting = Task {
+            try await talk.askForBytes {
+                SFTPRequest.read(id: $0, handle: [1], offset: 0, length: 8)
+            }
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let outstandingBefore = await talk.questionsOutstanding
+        XCTAssertEqual(outstandingBefore, 1)
+
+        waiting.cancel()
+        do {
+            _ = try await waiting.value
+            XCTFail("a cancelled question returned an answer nobody sent")
+        } catch {
+            // Correct: it stopped rather than hanging.
+        }
+
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let outstandingAfter = await talk.questionsOutstanding
+        XCTAssertEqual(outstandingAfter, 0, "a cancelled question kept its number for ever")
+    }
+
+    /// A caller already cancelled before it asks must not cause a request to
+    /// reach the server. For a write or a delete that would change something
+    /// nobody is waiting to hear about.
+    func testAnAlreadyCancelledCallerSendsNothing() async throws {
+        let sent = Sent()
+        let talk = conversation(sent)
+
+        let task = Task {
+            try await Task.sleep(nanoseconds: 100_000_000)
+            return try await talk.ask { SFTPRequest.remove(id: $0, path: SFTPFilename("x")) }
+        }
+        task.cancel()
+        _ = try? await task.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertTrue(sent.all.isEmpty,
+                      "a cancelled caller sent a delete to the server anyway")
     }
 }

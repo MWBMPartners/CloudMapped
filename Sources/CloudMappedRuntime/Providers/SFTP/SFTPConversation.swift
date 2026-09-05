@@ -93,23 +93,36 @@ public actor SFTPConversation {
     /// out of step.
     public func ask(_ build: (UInt32) -> [UInt8]) async throws -> SFTPResponse {
         if let ended { throw ended }
+        // Asked BEFORE anything is sent. A caller that has already been
+        // cancelled must not cause a request to reach the server — for a write
+        // or a delete, that would change something nobody is waiting to hear
+        // about. Cross-review R-010.
+        try Task.checkCancellation()
         guard waiting.count < Self.mostQuestionsAtOnce else {
             throw SFTPConversationError.tooManyQuestionsAtOnce(Self.mostQuestionsAtOnce)
         }
         let number = try takeANumber()
         let message = build(number)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            waiting[number] = continuation
-            Task {
-                do {
-                    try await send(message)
-                } catch {
-                    // The question never left. Nothing will ever answer it, so
-                    // the caller is told now rather than waiting for ever.
-                    await self.abandon(number, because: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiting[number] = continuation
+                Task {
+                    do {
+                        try await send(message)
+                    } catch {
+                        // The question never left. Nothing will ever answer it,
+                        // so the caller is told now rather than waiting for ever.
+                        await self.abandon(number, because: error)
+                    }
                 }
             }
+        } onCancel: {
+            // WITHOUT THIS, CANCELLING LEAVES THE CALLER SUSPENDED FOR EVER and
+            // its number occupied. Enough of those and every number is taken and
+            // nothing can be asked at all. Cancelling a transfer must actually
+            // stop it, not quietly wedge the connection.
+            Task { await self.abandon(number, because: CancellationError()) }
         }
     }
 

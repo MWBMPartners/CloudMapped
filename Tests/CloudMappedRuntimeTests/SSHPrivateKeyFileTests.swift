@@ -209,6 +209,30 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         }
     }
 
+    /// A key file with a line dropped from the MIDDLE — what a copy and paste
+    /// through a chat window does — must be refused.
+    ///
+    /// Different from truncation, and it was not covered: every truncation
+    /// removes the END marker, so that test only ever exercised the envelope
+    /// check and never a damaged container inside it. Cross-review R-010.
+    func testAKeyFileWithALineMissingFromTheMiddleIsRefused() throws {
+        let text = try realKey(kind: "ed25519")
+        var lines = text.split(separator: "\n").map(String.init)
+        guard lines.count > 4 else { throw XCTSkip("unexpectedly short key file") }
+
+        for dropped in 1..<(lines.count - 1) {
+            var damaged = lines
+            damaged.remove(at: dropped)
+            do {
+                _ = try SSHPrivateKeyFile.read(damaged.joined(separator: "\n"))
+                XCTFail("a key file missing its line \(dropped) was read anyway")
+            } catch {
+                // Correct: refused, and it did not crash.
+            }
+        }
+        lines = []
+    }
+
     /// A key file that has been truncated, or had a line dropped by a copy and
     /// paste, must be refused rather than half-read.
     func testEveryTruncationOfARealKeyIsRefusedRatherThanHalfRead() throws {
@@ -285,15 +309,39 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         characters[target] = characters[target] == "A" ? "B" : "A"
         encoded[lastEncodedLine] = String(characters)
 
+        // ACCEPTING IS ONLY ALLOWED IF THE BYTES DID NOT ACTUALLY CHANGE.
+        //
+        // An earlier version of this test simply accepted a successful parse,
+        // so removing the padding check entirely would still have passed it.
+        // Now, if the file parses, the key it produces must be the same key —
+        // and if the decoded bytes really did change, it must have been refused.
+        // Cross-review R-010.
+        let originalBytes = decodedBody(of: text)
+        let alteredBytes = decodedBody(of: encoded.joined(separator: "\n"))
+
         do {
-            _ = try SSHPrivateKeyFile.read(encoded.joined(separator: "\n"))
-            // Accepted is only correct if the alteration happened to land on a
-            // character that decodes to the same bytes, which is possible.
+            let key = try SSHPrivateKeyFile.read(encoded.joined(separator: "\n"))
+            XCTAssertEqual(alteredBytes, originalBytes,
+                           "an altered file was accepted even though its bytes changed")
+            let original = try SSHPrivateKeyFile.read(text)
+            XCTAssertEqual(String(openSSHPublicKey: key.publicKey),
+                           String(openSSHPublicKey: original.publicKey))
         } catch let problem as SSHKeyFileProblem {
+            XCTAssertNotEqual(alteredBytes, originalBytes,
+                              "a file whose bytes did not change was refused")
             guard case .theFileIsDamaged = problem else {
                 return XCTFail("an altered file was reported as the wrong kind of problem: \(problem)")
             }
         }
+    }
+
+    /// The encoded part of a key file, decoded — so a test can tell an
+    /// alteration that changed the bytes from one that did not.
+    private func decodedBody(of text: String) -> Data? {
+        let lines = text.split(separator: "\n").map(String.init)
+        guard lines.count > 2 else { return nil }
+        return Data(base64Encoded: lines.dropFirst().dropLast().joined(),
+                    options: .ignoreUnknownCharacters)
     }
 
     // MARK: - Telling somebody what they picked
@@ -310,5 +358,71 @@ final class SSHPrivateKeyFileTests: XCTestCase {
         XCTAssertTrue(
             SSHPrivateKeyFile.describeWithoutUnlocking(
                 try realKey(kind: "ed25519", passphrase: "x")).contains("passphrase"))
+    }
+
+    // MARK: - R-010
+
+    /// The file holds the public half THREE times. All three must be compared,
+    /// or an alteration to the one that is not checked goes entirely unnoticed —
+    /// and a test claimed all three were compared when only two were.
+    func testAlteringAnyCopyOfThePublicHalfIsNoticed() throws {
+        let text = try realKey(kind: "ed25519")
+        let original = try XCTUnwrap(decodedBody(of: text))
+
+        // Flip a bit in each byte of the whole container, one at a time, and
+        // check that everything which parses produces the SAME key. Anything
+        // that changes the key while still parsing would be a copy nobody
+        // checked.
+        let known = String(openSSHPublicKey: try SSHPrivateKeyFile.read(text).publicKey)
+        var parsed = 0
+        for index in stride(from: 0, to: original.count, by: 7) {
+            var altered = original
+            altered[index] ^= 0x01
+            let rebuilt = """
+                -----BEGIN OPENSSH PRIVATE KEY-----
+                \(altered.base64EncodedString())
+                -----END OPENSSH PRIVATE KEY-----
+                """
+            if let key = try? SSHPrivateKeyFile.read(rebuilt) {
+                parsed += 1
+                XCTAssertEqual(String(openSSHPublicKey: key.publicKey), known,
+                               "altering byte \(index) produced a DIFFERENT key that still parsed, "
+                               + "so that part of the file is not being checked")
+            }
+        }
+        // Some alterations land in the comment and legitimately parse; if none
+        // did, the test is not exercising the acceptance path at all.
+        XCTAssertGreaterThan(parsed, 0, "nothing parsed, so nothing was actually checked")
+    }
+
+    /// The key material must be exactly the length the format says. An earlier
+    /// version accepted anything at least long enough and used the first part,
+    /// so a shortened or padded field passed unnoticed.
+    func testKeyMaterialOfTheWrongLengthIsRefused() throws {
+        let text = try realKey(kind: "ed25519")
+        let container = try XCTUnwrap(decodedBody(of: text))
+        // Chop two bytes off the end of the whole container, which shortens the
+        // padding and then the material behind it.
+        let shortened = container.dropLast(2)
+        let rebuilt = """
+            -----BEGIN OPENSSH PRIVATE KEY-----
+            \(shortened.base64EncodedString())
+            -----END OPENSSH PRIVATE KEY-----
+            """
+        XCTAssertThrowsError(try SSHPrivateKeyFile.read(rebuilt),
+                             "a key file with the wrong amount of material was read anyway")
+    }
+
+    /// A file far too large to be a key must be refused BEFORE it is read into
+    /// memory. The file is chosen by a person, who can pick anything at all.
+    func testAFileFarTooLargeToBeAKeyIsRefusedBeforeBeingRead() throws {
+        let huge = folder.appendingPathComponent("enormous.key")
+        // Shaped like a key file, and far too big to be one.
+        let padding = String(repeating: "A", count: SSHPrivateKeyFile.mostBytesInAKeyFile + 1024)
+        try ("-----BEGIN OPENSSH PRIVATE KEY-----\n" + padding
+             + "\n-----END OPENSSH PRIVATE KEY-----\n").write(to: huge, atomically: true,
+                                                              encoding: .utf8)
+
+        XCTAssertThrowsError(try SSHPrivateKeyFile.read(contentsOf: huge))
     }
 }

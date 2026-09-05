@@ -134,12 +134,16 @@ public struct SFTPAttributes: Sendable, Hashable {
     /// identical, which is why this cannot be the only thing change detection
     /// leans on.
     public var lastModified: UInt32?
-    public var extended: [(name: String, value: String)]
+    /// Extra values a server chooses to send. The VALUE is bytes, not text —
+    /// the format says nothing about its encoding, and reading it as text
+    /// replaces anything unreadable, so writing it back sends something
+    /// different from what arrived. Cross-review R-010.
+    public var extended: [(name: String, value: [UInt8])]
 
     public init(
         sizeInBytes: UInt64? = nil, ownerID: UInt32? = nil, groupID: UInt32? = nil,
         permissions: UInt32? = nil, lastAccessed: UInt32? = nil, lastModified: UInt32? = nil,
-        extended: [(name: String, value: String)] = []
+        extended: [(name: String, value: [UInt8])] = []
     ) {
         self.sizeInBytes = sizeInBytes
         self.ownerID = ownerID
@@ -219,7 +223,7 @@ public struct SFTPAttributes: Sendable, Hashable {
         }
         if !extended.isEmpty {
             writer.writeUInt32(UInt32(extended.count))
-            for pair in extended { writer.writeString(pair.name); writer.writeString(pair.value) }
+            for pair in extended { writer.writeString(pair.name); writer.writeBytes(pair.value) }
         }
     }
 
@@ -231,6 +235,18 @@ public struct SFTPAttributes: Sendable, Hashable {
     /// starts producing plausible nonsense.
     public static func read(from reader: inout SFTPReader) -> SFTPAttributes? {
         guard let flags = reader.readUInt32() else { return nil }
+
+        // A FLAG WE DO NOT KNOW MEANS FIELDS WE CANNOT SKIP.
+        //
+        // Every flag says "and then this many more bytes follow". An unknown one
+        // means an unknown number of bytes, so everything after it is read at
+        // the wrong offset — and inside a listing, those bytes get read as the
+        // next filename. The draft calls an unsupported flag a protocol error
+        // for exactly this reason, and ignoring it produces results that look
+        // usable and are not. Cross-review R-010.
+        let onesWeUnderstand = hasSize | hasOwnerAndGroup | hasPermissions | hasTimes | hasExtended
+        guard flags & ~onesWeUnderstand == 0 else { return nil }
+
         var attributes = SFTPAttributes()
 
         if flags & hasSize != 0 {
@@ -261,9 +277,9 @@ public struct SFTPAttributes: Sendable, Hashable {
             // anything. Bounded so a made-up figure cannot make this loop for a
             // very long time.
             guard count <= 4096 else { return nil }
-            var pairs: [(name: String, value: String)] = []
+            var pairs: [(name: String, value: [UInt8])] = []
             for _ in 0..<count {
-                guard let name = reader.readText(), let value = reader.readText() else {
+                guard let name = reader.readText(), let value = reader.readBytes() else {
                     return nil
                 }
                 pairs.append((name, value))
@@ -326,40 +342,60 @@ public enum SFTPResponseReader {
             var extensions: [(name: String, data: String)] = []
             // Extensions run until the message ends; there is no count.
             while !reader.isFinished {
-                guard let name = reader.readText(), let data = reader.readText() else { break }
+                guard let name = reader.readText(), let data = reader.readText() else {
+                    return nil
+                }
                 extensions.append((name, data))
                 if extensions.count > 256 { break }      // a server being silly
             }
+            // A message that ran out part-way through an extension is broken,
+            // not a message with fewer extensions.
+            guard reader.isFinished else { return nil }
             return .version(version: version, extensions: extensions)
 
         case .status:
             guard let id = reader.readUInt32(), let raw = reader.readUInt32() else { return nil }
-            guard let code = SFTPStatusCode(rawValue: raw) else {
-                // An unrecognised code is treated as the draft's catch-all
-                // rather than refused, because a server inventing one is far
-                // more likely than a corrupt message — and the alternative is
-                // discarding an answer we do have.
-                let message = reader.readText() ?? ""
-                let language = reader.readText() ?? ""
-                return .status(requestID: id, code: .failure, message: message, language: language)
+            // An unrecognised code is treated as the draft's catch-all rather
+            // than refused, because a server inventing one is far more likely
+            // than a corrupt message — and the alternative is discarding an
+            // answer we do have.
+            let code = SFTPStatusCode(rawValue: raw) ?? .failure
+
+            // ABSENT AND MALFORMED ARE DIFFERENT THINGS.
+            //
+            // Version 3 says a message and a language always follow, and plenty
+            // of servers omit them — so their absence is fine. But a field that
+            // is PRESENT and unreadable, such as one claiming to be four
+            // gigabytes long, is a broken message. An earlier version turned
+            // both into an empty string, so a malformed reply was reported as a
+            // successful operation. Cross-review R-010.
+            var message = ""
+            var language = ""
+            if !reader.isFinished {
+                guard let text = reader.readText() else { return nil }
+                message = text
             }
-            // Version 3 says these two always follow, but plenty of servers omit
-            // them. Their absence is not a malformed message.
-            let message = reader.readText() ?? ""
-            let language = reader.readText() ?? ""
+            if !reader.isFinished {
+                guard let text = reader.readText() else { return nil }
+                language = text
+            }
+            guard reader.isFinished else { return nil }
             return .status(requestID: id, code: code, message: message, language: language)
 
         case .handle:
-            guard let id = reader.readUInt32(), let handle = reader.readBytes() else { return nil }
+            guard let id = reader.readUInt32(), let handle = reader.readBytes(),
+                  reader.isFinished else { return nil }
             return .handle(requestID: id, handle: handle)
 
         case .data:
-            guard let id = reader.readUInt32(), let bytes = reader.readBytes() else { return nil }
+            guard let id = reader.readUInt32(), let bytes = reader.readBytes(),
+                  reader.isFinished else { return nil }
             return .data(requestID: id, bytes: bytes)
 
         case .attributes:
             guard let id = reader.readUInt32(),
-                  let attributes = SFTPAttributes.read(from: &reader) else { return nil }
+                  let attributes = SFTPAttributes.read(from: &reader),
+                  reader.isFinished else { return nil }
             return .attributes(requestID: id, attributes: attributes)
 
         case .names:
@@ -383,6 +419,14 @@ public enum SFTPResponseReader {
                 entries.append(SFTPDirectoryEntry(
                     filename: name, longName: longName, attributes: attributes))
             }
+            // LEFTOVER BYTES MEAN THE COUNT DISAGREED WITH THE CONTENT.
+            //
+            // A message saying "one entry" and carrying two is not a message
+            // with one entry — it is a message we have misread, and reporting
+            // the first entry hides the second. In a listing that is a file
+            // silently missing, which a sync could read as a deletion.
+            // Cross-review R-010.
+            guard reader.isFinished else { return nil }
             return .names(requestID: id, entries: entries)
 
         case .extendedReply:

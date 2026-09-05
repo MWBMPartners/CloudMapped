@@ -125,6 +125,35 @@ public actor SSHHostKeyStore {
         return .knownAndUnchanged
     }
 
+    /// Notes that a server we already trust was seen again.
+    ///
+    /// Returns false if the record no longer matches — which means somebody
+    /// replaced it between our looking and our writing, and the connection being
+    /// checked is no longer the one that was approved.
+    ///
+    /// Separate from `remember` because that one THROWS when the record has
+    /// changed, and the caller of this cannot usefully throw: it is inside a
+    /// yes-or-no answer to the SSH library. An earlier version swallowed that
+    /// failure with `try?` and then said yes anyway — accepting an old key after
+    /// its replacement had been recorded. Cross-review R-010.
+    public func noteWeSawItAgain(
+        host: String, port: Int, algorithm: String, publicKey: String
+    ) -> Bool {
+        do {
+            guard let known = try recorded(host: host, port: port, algorithm: algorithm),
+                  known.publicKey == publicKey else { return false }
+            try store.run("""
+                UPDATE ssh_known_hosts SET last_seen_at = ?
+                WHERE host = ? AND port = ? AND algorithm = ? AND public_key = ?;
+                """, [.integer(Int64(clock().timeIntervalSince1970)), .text(host),
+                      .integer(Int64(port)), .text(algorithm), .text(publicKey)])
+            // Exactly one row, or the record moved under us.
+            return store.lastChangeCount == 1
+        } catch {
+            return false
+        }
+    }
+
     /// Records a server's key as trusted from now on.
     ///
     /// **Refuses to overwrite a different key.** Remembering a change is how a

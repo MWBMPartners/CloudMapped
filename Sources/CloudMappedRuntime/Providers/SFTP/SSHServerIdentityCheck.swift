@@ -81,10 +81,26 @@ public final class SSHServerIdentityCheck: NIOSSHClientServerAuthenticationDeleg
 
                 switch verdict {
                 case .knownAndUnchanged:
-                    // Note that we saw it again, which is useful to a person
-                    // wondering whether a connection is still in use.
-                    try? await keys.remember(host: host, port: port,
-                                             algorithm: algorithm, publicKey: openSSHForm)
+                    // Noting that we saw it again also RE-CHECKS the record, in
+                    // one instruction, and says no if it has moved.
+                    //
+                    // The two steps — working out the verdict, and accepting it
+                    // — are not one operation. Between them another part of the
+                    // app can record a replacement key, and an earlier version
+                    // then swallowed the resulting error and said yes anyway,
+                    // accepting a key that had already been superseded.
+                    // Cross-review R-010.
+                    guard await keys.noteWeSawItAgain(
+                        host: host, port: port, algorithm: algorithm, publicKey: openSSHForm)
+                    else {
+                        validationCompletePromise.fail(
+                            SFTPTrustError.theServersIdentityHasChanged(
+                                host: host,
+                                recorded: "a different key, recorded while this connection "
+                                    + "was being checked",
+                                presented: SSHHostKeyStore.fingerprint(of: openSSHForm)))
+                        return
+                    }
                     validationCompletePromise.succeed(())
 
                 case let .changed(recorded, presented):

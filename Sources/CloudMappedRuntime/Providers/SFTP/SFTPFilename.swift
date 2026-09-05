@@ -72,11 +72,30 @@ public struct SFTPFilename: Sendable, Hashable, CustomStringConvertible {
     ///
     /// Needed because CloudMapped identifies a file by a string, and a name that
     /// is not readable text still has to be carried through that string without
-    /// losing a byte. Readable names pass through untouched, so the common case
-    /// stays legible in a database and in a log; the rest are escaped in a way
-    /// that is reversed exactly.
+    /// losing a byte.
+    ///
+    /// THE SUBTLE PART, AND IT WAS WRONG.
+    ///
+    /// Passing readable names through unchanged is not enough, because Swift
+    /// compares two pieces of text by what they MEAN rather than by their bytes.
+    /// An accent written as a single character and the same accent written as a
+    /// letter followed by a combining mark are different bytes — two different
+    /// files on a server — and Swift says the two strings are equal. So anything
+    /// keyed by this form would merge them, and one of the two files would
+    /// disappear.
+    ///
+    /// That is the exact defect this type exists to prevent, arriving through
+    /// the one method that turns bytes back into text. Cross-review R-010.
+    ///
+    /// The rule is therefore narrower: a name passes through unchanged only when
+    /// its bytes are the SINGLE canonical spelling of what it means. Every
+    /// canonical-equivalence class has exactly one such spelling, so two names
+    /// that pass through unchanged and compare equal really are the same name.
+    /// Anything else — a different spelling of the same meaning, or bytes that
+    /// are not readable text at all — is written out in full.
     public var addressableForm: String {
-        guard let text = String(bytes: bytes, encoding: .utf8), !text.contains("\u{0000}") else {
+        guard let text = String(bytes: bytes, encoding: .utf8), !text.contains("\u{0000}"),
+              Array(text.precomposedStringWithCanonicalMapping.utf8) == bytes else {
             return "\u{0000}sftp-raw:" + bytes.map { String(format: "%02x", $0) }.joined()
         }
         return text

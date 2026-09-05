@@ -96,6 +96,10 @@ public enum SSHPrivateKeyFile {
 
     /// Reads a key from the text of a file.
     public static func read(_ text: String) throws -> NIOSSHPrivateKey {
+        guard text.utf8.count <= mostBytesInAKeyFile else {
+            throw SSHKeyFileProblem.theFileIsDamaged(
+                "this is far too large to be a key file")
+        }
         guard let start = text.range(of: beginning), let end = text.range(of: ending),
               start.upperBound < end.lowerBound else {
             // Before anything else: is this actually one of the older formats,
@@ -124,7 +128,21 @@ public enum SSHPrivateKeyFile {
     /// The file's text is used and discarded; nothing is held afterwards. §255:
     /// a private key materialised in memory should exist for as short a time as
     /// possible, and never be written anywhere by us.
+    /// The largest key file worth reading.
+    ///
+    /// A real one is well under two kilobytes. Anything approaching this is
+    /// either the wrong file or an attempt to make us allocate — and the file is
+    /// chosen by a person, who can pick anything at all, so the check belongs
+    /// before the reading rather than after. Cross-review R-010.
+    public static let mostBytesInAKeyFile = 256 * 1024
+
     public static func read(contentsOf url: URL) throws -> NIOSSHPrivateKey {
+        if let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size],
+           let bytes = (size as? NSNumber)?.intValue, bytes > mostBytesInAKeyFile {
+            throw SSHKeyFileProblem.theFileIsDamaged(
+                "this file is \(bytes) bytes. A key file is well under two kilobytes, so this "
+                + "is almost certainly not one.")
+        }
         let text: String
         do {
             text = try String(contentsOf: url, encoding: .utf8)
@@ -211,9 +229,13 @@ public enum SSHPrivateKeyFile {
             guard let statedPublic = reader.readBytes(), let secret = reader.readBytes() else {
                 throw SSHKeyFileProblem.theFileIsDamaged("the key material is missing")
             }
-            guard secret.count >= 32 else {
+            // EXACTLY 64: the 32-byte seed followed by a copy of the public
+            // half. An earlier version accepted anything at least 32 long and
+            // used the first 32, which meant a shortened or padded field passed
+            // unnoticed. Cross-review R-010.
+            guard secret.count == 64 else {
                 throw SSHKeyFileProblem.theFileIsDamaged(
-                    "the key material is \(secret.count) bytes and should be at least 32")
+                    "the key material is \(secret.count) bytes and should be exactly 64")
             }
             guard reader.readBytes() != nil else {             // the comment
                 throw SSHKeyFileProblem.theFileIsDamaged("the comment is missing")
@@ -241,7 +263,14 @@ public enum SSHPrivateKeyFile {
             // their password when the real problem is a damaged file. Found by
             // this file's own test, which noticed that fewer than half of
             // single-character alterations were being caught.
-            guard Array(ed25519.publicKey.rawRepresentation) == statedPublic else {
+            // THE FILE HOLDS THE PUBLIC HALF THREE TIMES and all three are
+            // compared: the standalone copy checked by the caller, the one
+            // stated beside the secret, and the copy inside the secret itself.
+            // The third was previously unchecked, so altering it went entirely
+            // unnoticed — and a test claimed all three were compared, which was
+            // not true. Cross-review R-010.
+            let workedOut = Array(ed25519.publicKey.rawRepresentation)
+            guard workedOut == statedPublic, workedOut == Array(secret.suffix(32)) else {
                 throw SSHKeyFileProblem.theFileIsDamaged(
                     "the private and public halves inside this file do not agree, which means "
                     + "the file has been altered")
@@ -253,9 +282,28 @@ public enum SSHPrivateKeyFile {
                   let secret = reader.readBytes() else {
                 throw SSHKeyFileProblem.theFileIsDamaged("the key material is missing")
             }
+            // The kind and the curve must agree. A file saying one and carrying
+            // the other has been tampered with, and choosing by the curve alone
+            // would quietly hand back a key of a different size from the one the
+            // file claims. Cross-review R-010.
+            guard kind == "ecdsa-sha2-\(curve)" else {
+                throw SSHKeyFileProblem.theFileIsDamaged(
+                    "this file says it holds a \(kind) key but the curve inside it is "
+                    + "\(curve), which do not match")
+            }
+
             // A big number is written with a leading zero when its top bit is
             // set, so that it is not read as negative. Left in place it makes
             // the value one byte too long and the key is refused.
+            //
+            // The absence of that zero when the top bit IS set means the file
+            // encodes a NEGATIVE number, which is not a valid private value.
+            // Reading it as though it were positive accepts a malformed file.
+            if let first = secret.first, first & 0x80 != 0 {
+                throw SSHKeyFileProblem.theFileIsDamaged(
+                    "the private value in this file is encoded as a negative number, which "
+                    + "cannot be a key")
+            }
             let trimmed = Array(secret.drop { $0 == 0 })
             guard reader.readBytes() != nil else {             // the comment
                 throw SSHKeyFileProblem.theFileIsDamaged("the comment is missing")

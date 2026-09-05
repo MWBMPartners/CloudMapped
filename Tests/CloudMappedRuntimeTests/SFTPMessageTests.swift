@@ -125,7 +125,7 @@ final class SFTPMessageTests: XCTestCase {
         let original = SFTPAttributes(
             sizeInBytes: 123_456_789_012, ownerID: 501, groupID: 20,
             permissions: 0o100644, lastAccessed: 1_700_000_000, lastModified: 1_700_000_001,
-            extended: [(name: "x", value: "y")])
+            extended: [(name: "x", value: Array("y".utf8))])
         var writer = SFTPWriter()
         original.write(into: &writer)
         var reader = SFTPReader(writer.bytes)
@@ -474,7 +474,119 @@ final class SFTPMessageTests: XCTestCase {
         XCTAssertEqual(Array(writer.bytes.prefix(4)), [0, 0, 0, 0x08], "ACMODTIME is 0x8")
 
         writer = SFTPWriter()
-        SFTPAttributes(extended: [(name: "a", value: "b")]).write(into: &writer)
+        SFTPAttributes(extended: [(name: "a", value: Array("b".utf8))]).write(into: &writer)
         XCTAssertEqual(Array(writer.bytes.prefix(4)), [0x80, 0, 0, 0], "EXTENDED is 0x80000000")
+    }
+
+    // MARK: - R-010: a valid prefix is not a valid message
+
+    /// A field that is PRESENT and unreadable is a broken message, not an absent
+    /// field. An earlier version turned both into an empty string, so a
+    /// malformed reply was reported as a SUCCESSFUL operation.
+    func testAStatusWithAMalformedMessageFieldIsRefused() {
+        var writer = SFTPWriter()
+        writer.writeUInt32(7)
+        writer.writeUInt32(SFTPStatusCode.ok.rawValue)
+        writer.writeUInt32(0xFFFF_FFFF)      // a string claiming to be four gigabytes
+
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.status.rawValue,
+                                             body: writer.bytes),
+                     "a malformed reply was reported as a successful operation")
+    }
+
+    /// A message saying "one entry" and carrying two is not a message with one
+    /// entry — it is one we have misread, and reporting the first hides the
+    /// second. In a listing that is a file silently missing, which a sync could
+    /// read as a deletion.
+    func testAListingCarryingMoreThanItPromisedIsRefused() {
+        var writer = SFTPWriter()
+        writer.writeUInt32(5)
+        writer.writeUInt32(1)                // promises one
+        for name in ["first.txt", "second.txt"] {     // carries two
+            writer.writeFilename(SFTPFilename(name))
+            writer.writeString(name)
+            SFTPAttributes(sizeInBytes: 1).write(into: &writer)
+        }
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.names.rawValue,
+                                             body: writer.bytes),
+                     "a listing that carried more than it promised was silently shortened")
+    }
+
+    /// The same rule for every reply that carries a single value: bytes left
+    /// over mean we have misread it.
+    func testBytesLeftOverAfterAReplyMeanItWasMisread() {
+        var handle = SFTPWriter()
+        handle.writeUInt32(1)
+        handle.writeBytes([1, 2, 3])
+        handle.writeRaw([0xFF, 0xFF])        // and then some
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.handle.rawValue,
+                                             body: handle.bytes))
+
+        var data = SFTPWriter()
+        data.writeUInt32(1)
+        data.writeBytes([9])
+        data.writeRaw([0x00])
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.data.rawValue,
+                                             body: data.bytes))
+    }
+
+    /// A version reply that ran out part-way through an extension is broken, not
+    /// a reply with fewer extensions.
+    func testAVersionReplyThatRunsOutPartWayIsRefused() {
+        var writer = SFTPWriter()
+        writer.writeUInt32(3)
+        writer.writeString("posix-rename@openssh.com")
+        // and then stops, with no value for it
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.version.rawValue,
+                                             body: writer.bytes))
+    }
+
+    // MARK: - R-010: a flag we do not know means bytes we cannot skip
+
+    /// Every attribute flag says "and then this many more bytes follow". An
+    /// unknown one means an unknown number of bytes, so everything after it is
+    /// read at the wrong offset — and inside a listing, those bytes get read as
+    /// the next filename.
+    func testAnAttributeFlagWeDoNotKnowIsRefused() {
+        var writer = SFTPWriter()
+        writer.writeUInt32(1)
+        writer.writeUInt32(0x0000_0010)      // not one of the five the draft defines
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.attributes.rawValue,
+                                             body: writer.bytes),
+                     "an unknown attribute flag was ignored rather than refused")
+
+        // And a listing carrying one is refused rather than mis-parsed.
+        var listing = SFTPWriter()
+        listing.writeUInt32(1)
+        listing.writeUInt32(1)
+        listing.writeFilename(SFTPFilename("a.txt"))
+        listing.writeString("a")
+        listing.writeUInt32(0x0000_0040)
+        XCTAssertNil(SFTPResponseReader.read(kind: SFTPMessageKind.names.rawValue,
+                                             body: listing.bytes))
+    }
+
+    // MARK: - R-010: extra values are bytes, not text
+
+    /// The format says nothing about how an extended value is encoded. Reading
+    /// one as text replaces anything unreadable, so writing it back sends
+    /// something different from what arrived — and two different values become
+    /// the same one.
+    func testAnExtendedValueThatIsNotReadableTextSurvivesExactly() {
+        let awkward: [UInt8] = [0xFF, 0x00, 0xFE, 0x41]
+        let original = SFTPAttributes(extended: [(name: "x", value: awkward)])
+
+        var writer = SFTPWriter()
+        original.write(into: &writer)
+        var reader = SFTPReader(writer.bytes)
+        let back = SFTPAttributes.read(from: &reader)
+
+        XCTAssertEqual(back?.extended.first?.value, awkward,
+                       "an extended value was changed by being read and written back")
+
+        // And two different values stay different.
+        let first = SFTPAttributes(extended: [(name: "x", value: [0xFF])])
+        let second = SFTPAttributes(extended: [(name: "x", value: [0xFE])])
+        XCTAssertNotEqual(first, second, "two different extended values became one")
     }
 }

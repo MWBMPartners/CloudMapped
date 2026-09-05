@@ -181,6 +181,15 @@ public struct SFTPReader: Sendable {
 /// there is enough to make sense of.
 public struct SFTPFramer: Sendable {
     private var waiting: [UInt8] = []
+    /// How far into `waiting` the next message starts.
+    ///
+    /// AN INDEX RATHER THAN REMOVING FROM THE FRONT. Removing shifts every
+    /// remaining byte along, so a batch of many small messages costs time
+    /// proportional to the SQUARE of how many there are — a megabyte of the
+    /// smallest legal messages would shift tens of gigabytes of bytes about.
+    /// A server can send exactly that without breaking any rule.
+    /// Cross-review R-010.
+    private var start = 0
 
     public init() {}
 
@@ -194,25 +203,39 @@ public struct SFTPFramer: Sendable {
         waiting.append(contentsOf: arrived)
         var found: [(kind: UInt8, body: [UInt8])] = []
 
-        while waiting.count >= 4 {
-            let length = (UInt32(waiting[0]) << 24) | (UInt32(waiting[1]) << 16)
-                | (UInt32(waiting[2]) << 8) | UInt32(waiting[3])
+        while waiting.count - start >= 4 {
+            let length = (UInt32(waiting[start]) << 24) | (UInt32(waiting[start + 1]) << 16)
+                | (UInt32(waiting[start + 2]) << 8) | UInt32(waiting[start + 3])
             guard length >= 1, length <= UInt32(SFTPReader.mostBytesInOneMessage) else {
                 // Either a message with no kind byte, or one absurdly large.
                 // Nothing after this can be located, so the stream is done.
                 return nil
             }
             let total = 4 + Int(length)
-            guard waiting.count >= total else { break }     // not all here yet
+            guard waiting.count - start >= total else { break }     // not all here yet
 
-            let kind = waiting[4]
-            let body = Array(waiting[5..<total])
+            let kind = waiting[start + 4]
+            let body = Array(waiting[(start + 5)..<(start + total)])
             found.append((kind, body))
-            waiting.removeFirst(total)
+            start += total
+        }
+
+        // Tidied up once at the end rather than after every message, and only
+        // when there is something worth tidying — so the cost is proportional to
+        // the bytes, not to the square of the number of messages.
+        if start > 0 {
+            if start == waiting.count {
+                waiting.removeAll(keepingCapacity: true)
+            } else if start > 65536 {
+                waiting.removeFirst(start)
+            } else {
+                return found        // a small leftover; leave it where it is
+            }
+            start = 0
         }
         return found
     }
 
     /// How many bytes are held waiting for the rest of their message.
-    public var bytesHeld: Int { waiting.count }
+    public var bytesHeld: Int { waiting.count - start }
 }
