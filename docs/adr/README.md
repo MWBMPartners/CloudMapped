@@ -26,6 +26,7 @@ record *why*, and what each decision costs.
 | [0011](0011-encryption-is-a-pipeline-transform.md) | Client-side encryption is a pipeline transform, not a provider variant | — | Accepted |
 | [0012](0012-remote-policy-is-untrusted-input.md) | Remote policy is untrusted input and can never issue commands | — | Accepted |
 | [0013](0013-runtime-core-separation.md) | CloudMapped Desktop is one consumer of the runtime, not the runtime | — | Accepted |
+| [0014](0014-s3-and-sftp-before-bunkr.md) | S3 and SFTP ship before Bunkr | D-009 | Accepted |
 
 <!-- Never remove a row: a superseded ADR keeps its row, with its status updated
      and a link to the ADR that replaced it. -->
