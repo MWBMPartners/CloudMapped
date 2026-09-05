@@ -47,7 +47,12 @@ let package = Package(
         // §152's deterministic test providers. A SEPARATE product so that
         // mocks, fault injection and latency simulation cannot be linked into
         // a shipping build by accident.
-        .library(name: "CloudMappedTestSupport", targets: ["CloudMappedTestSupport"])
+        .library(name: "CloudMappedTestSupport", targets: ["CloudMappedTestSupport"]),
+
+        // The composition root that turns Core's decisions into effects
+        // (ADR-0013). Owns persistence, credentials, scheduling and the
+        // executor set. Knows nothing about any application.
+        .library(name: "CloudMappedRuntime", targets: ["CloudMappedRuntime"])
     ],
 
     targets: [
@@ -59,6 +64,11 @@ let package = Package(
                 // concurrency is cheaper to adopt now than to retrofit.
                 .swiftLanguageMode(.v6)
             ]
+        ),
+        .target(
+            name: "CloudMappedRuntime",
+            dependencies: ["CloudMappedCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(
             name: "CloudMappedTestSupport",
@@ -73,6 +83,11 @@ let package = Package(
         .testTarget(
             name: "CloudMappedTestSupportTests",
             dependencies: ["CloudMappedTestSupport", "CloudMappedCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "CloudMappedRuntimeTests",
+            dependencies: ["CloudMappedRuntime", "CloudMappedCore", "CloudMappedTestSupport"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
     ]
