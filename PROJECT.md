@@ -300,14 +300,25 @@ Carrying §258's list plus gates the survey exposed. **Do not guess these.**
 | **OG-4** | Service deployment model — bundled registration vs signed installer | **Substantially narrowed after Codex review.** The earlier framing ("a LaunchDaemon requires a PKG") was wrong: on the macOS 15 floor, `SMAppService.daemon(plistName:)` registers a LaunchDaemon bundled inside the app, with user approval and **no installer package at all**. A PKG and a Developer ID **Installer** certificate are needed only for deployment models that genuinely require one — managed/MDM rollout, or provisioning before the app is ever launched. So the gate is *which deployment model*, not *whether a daemon is possible*. It remains open because no `APPLE_INSTALLER_*` secrets and no installer certificate exist in the organisation, and MeedyaConverter removed its `.pkg` path for that reason — so choosing the installer path incurs real provisioning work. | Service install (§106–§110), only on the installer path |
 | **OG-5** | Bunkr scope and ToS position | *Off the critical path since D-009.* Zero occurrences anywhere in the estate. §40 forbids CAPTCHA/Cloudflare circumvention and inactivity-policy evasion; the legal position needs assessing before implementation. | Bunkr provider (§40–§41) |
 | **OG-6** | App Group identifier shared with MeedyaConverter | Case-sensitive at codesign time, and the estate already has two bundle IDs differing only by case. Must be agreed with that repo before either side signs. | Cross-app state (§23–§25) |
-| **OG-7** | Apple Developer Team ID | Not yet supplied. Does not block scaffolding; blocks any real signing or notarisation. | Signing (§128) |
+| ~~**OG-7**~~ | *Closed 2026-09-05.* Apple Developer Team ID | **It was already there.** CI was made to ask rather than assume, and answered: a Team ID reaches this repository and reaches the build settings intact. Asking also established that the signing certificate, its password, the signing identity and the Apple ID are all present too — **signing is not blocked**. Only an app-specific password for notarisation is absent ([#70](https://github.com/MWBMPartners/CloudMapped/issues/70)). | — |
 | **OG-8** | Runtime / Integration SDK licence | Deferred from D-001; commercial decision per §258. | SDK distribution (§17) |
 | **OG-9** | Pricing, plan names, billing provider | §258 — undecided. RevenueCat is a candidate to be abstracted behind an adapter (§143). | Licensing (§140–§144) |
 | ~~**OG-10**~~ | *Closed 2026-09-05 — see D-011.* Must CloudMapped reach **RSA-only** SFTP servers? | Apple's `swift-nio-ssh` supports Ed25519 and ECDSA and **no RSA at all**, so a server presenting an RSA host key cannot be reached and a user whose only key is RSA cannot sign in. Nothing in the research could size that population — it depends entirely on who the product is for, which is a promise about the product rather than an engineering detail. The libraries that *do* support RSA are precisely the ones rejected on security grounds. [Issue #64](https://github.com/MWBMPartners/CloudMapped/issues/64), [ADR-0016](docs/adr/0016-sftp-natively-in-swift.md) | The SFTP provider (§31, #55) |
 | ~~**OG-11**~~ | *Closed 2026-09-05 — see D-012.* Accept `swift-nio-ssh` as the **first external dependency**, at 0.x, at the security-critical layer | `Package.swift` declares **zero** dependencies today. This one would carry the encryption and the user's credentials, and has been at 0.x for seven years with no public long-term-support statement — though Apple fixed a reported flaw and released the fix the same day. The licence is clean (Apache-2.0) so no legal question arises; the **maintenance** commitment is what needs accepting, and rule 7 puts that with the owner. [Issue #65](https://github.com/MWBMPartners/CloudMapped/issues/65), [ADR-0016](docs/adr/0016-sftp-natively-in-swift.md) | The SFTP provider (§31, #55) |
 
 Settled inputs: bundle identifier prefix `ltd.mwbmpartners.cloudmapped`
-(extensions `.fileprovider`, `.agent`, `.service`).
+(extensions `.fileprovider`, `.agent`, `.service`). **Apple Developer Team ID**,
+available to this repository as a secret and proven to reach the build — along
+with the signing certificate, its password, the signing identity and the Apple
+ID. The value is never read by anybody; CI reports each as present or absent by
+name only.
+
+**A note on how that was established, because the method matters more than the
+answer.** A secret that does not reach a workflow expands to an empty string with
+no error. A build configured with an empty Team ID succeeds and looks in the log
+exactly like a signed one. So CI reads the build settings back and compares them
+against what was supplied — without either side reaching a log. Asking a question
+and checking the answer is not the same as asking it.
 
 ---
 
