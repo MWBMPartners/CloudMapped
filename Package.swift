@@ -55,6 +55,22 @@ let package = Package(
         .library(name: "CloudMappedRuntime", targets: ["CloudMappedRuntime"])
     ],
 
+    // THE PROJECT'S ONLY EXTERNAL DEPENDENCY (D-012, ADR-0016).
+    //
+    // Pinned to an exact version rather than a range. §105 asks for the choice
+    // to be recorded; pinning is what makes "which version was that?" answerable
+    // after an incident, and it is what stops a package that has broken source
+    // compatibility once before doing so again during a build nobody was
+    // watching.
+    //
+    // This carries the encryption and the user's credentials, which is why it
+    // took an owner decision to accept at all. It deliberately does NOT do SFTP
+    // — the file-transfer layer above it is CloudMapped's own — so the boundary
+    // stays thin and replacing this later would move as little as possible.
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-nio-ssh.git", exact: "0.15.0")
+    ],
+
     targets: [
         .target(
             name: "CloudMappedCore",
@@ -67,7 +83,10 @@ let package = Package(
         ),
         .target(
             name: "CloudMappedRuntime",
-            dependencies: ["CloudMappedCore"],
+            dependencies: [
+                "CloudMappedCore",
+                .product(name: "NIOSSH", package: "swift-nio-ssh")
+            ],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(

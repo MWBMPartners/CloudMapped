@@ -303,3 +303,28 @@ A compromised build pipeline is, per [`THREAT_MODEL.md`](THREAT_MODEL.md), among
 | 7 | **Does CloudMapped ever support an external, user-supplied binary?** Section 5.1 says no for version 1. If a future requirement forces it, §104's "explicit discovery, version validation" becomes live and needs a designed consent flow — and the divergence recorded in section 5.3 would need re-examining rather than quietly reversing. | — | Section 5.1's second column. |
 | 8 | **Where does the pinned-digest manifest live**, and is it the same artefact read by the runtime, the release workflow and the SBOM generator? The estate's precedent is a compiled-in configuration-as-code registry read by both runtime and CI, which is a good shape; whether it extends to the SBOM is unestablished. | — | Sections 5.2 and 9.1, and whether the three can ever disagree. |
 | 9 | **What licence governs the Runtime and Integration SDK if they are distributed separately?** Deferred from D-001 as a commercial decision. It changes the admission criteria in section 3 — a dependency acceptable inside a proprietary product may not be acceptable inside a redistributed SDK. | **OG-8** | Criterion 1 for any dependency that would end up inside the SDK. |
+
+---
+
+## The register
+
+### `apple/swift-nio-ssh` — the only external dependency
+
+| | |
+|---|---|
+| **What it is** | The SSH connection itself: agreeing keys, encrypting the channel, proving who each side is. |
+| **What it is NOT** | It does **not** do SFTP. The string does not appear in the repository. The file-transfer layer above it is CloudMapped's own, which is what keeps this boundary thin. |
+| **Version** | **Pinned exactly to `0.15.0`.** Not a range. Pinning is what makes "which version was that?" answerable after an incident, and it is what stops a package that has broken source compatibility once before doing so again during a build nobody was watching. |
+| **Licence** | Apache-2.0, as are the Apple packages behind it (swift-nio, swift-crypto, swift-atomics). No reciprocal obligation; attribution required, recorded in `THIRD_PARTY_NOTICES.md`. |
+| **Source** | Swift Package Manager, from Apple's own repository. Not Homebrew, not `pkg-config`, not a vendored copy. |
+| **Decided by** | **D-012**, an owner decision (OG-11). `Package.swift` declared **zero** dependencies before this, and this one sits at the layer carrying encryption and credentials — so it was not the project's to take. See [ADR-0016](adr/0016-sftp-natively-in-swift.md). |
+| **Why this rather than libssh2** | libssh2 has had no release since 2024-10-16 while ten CVEs accumulated against every downloadable version, two of them in the exact code path a file-moving product lives in. Adopting it means becoming its distributor, permanently. Apple fixed a reported flaw in this package and released the fix the same day. |
+| **The deciding property** | API **shape**, not features. Checking the server's identity is a **required parameter** here — omit it and it does not compile. libssh2 puts the same check in a separate object the session never consults, so forgetting it connects to anybody, silently, and none of its own SFTP examples check. §160 forbids silently accepting a changed host key, and only one of these two designs makes that rule enforceable rather than a matter of remembering. |
+| **What it costs** | Version 0.x for seven years, no public long-term-support statement, one previous source-compatibility break. No async/await, so a bridge to modern Swift concurrency is ours to write and test. Ed25519 and ECDSA only — **no RSA at all** (D-011). |
+| **How security updates reach it** | Dependabot, in the existing four-tier configuration. A pre-1.0 package going quiet is the specific risk accepted, and noticing a year late is the failure mode — so this one is watched rather than assumed. |
+| **How it would be replaced** | Everything above the SSH connection is ours, so a replacement moves the connection layer and nothing else. That thinness is deliberate and should be preserved: anything that leaks this package's types further up makes the replacement harder. |
+
+**A standing rule that comes with it.** A server-identity check that accepts
+anything must never exist outside a test target. Its being unforgettable is the
+main reason this option won at all, and a permissive implementation sitting in
+the shipped code would quietly undo that.

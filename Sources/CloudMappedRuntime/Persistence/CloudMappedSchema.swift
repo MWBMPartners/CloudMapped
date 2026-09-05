@@ -43,6 +43,7 @@ public enum CloudMappedSchema {
         Migration(id: 3, name: "enough about a transfer to pick it up again"),
         Migration(id: 4, name: "setting a transfer aside for a person"),
         Migration(id: 5, name: "what runs next, and when"),
+        Migration(id: 6, name: "which SSH servers we have met before"),
     ])
 
     /// The version a fresh build produces.
@@ -64,6 +65,7 @@ public enum CloudMappedSchema {
             case 3: try applyThirdStep(to: db)
             case 4: try applyFourthStep(to: db)
             case 5: try applyFifthStep(to: db)
+            case 6: try applySixthStep(to: db)
             default:
                 // A step in the ledger with no code behind it would advance the
                 // version and change nothing, so the database would claim a
@@ -72,6 +74,38 @@ public enum CloudMappedSchema {
                     "step \(step.id) (\(step.name)) is listed but has no instructions")
             }
         }
+    }
+
+    /// Step 6: which SSH servers we have met before.
+    ///
+    /// When you connect to an SSH server it proves who it is with a key. The
+    /// first time, you have nothing to compare it against. Every time after, you
+    /// do — and a key that has CHANGED means either the server was rebuilt, or
+    /// something is standing in the middle pretending to be it. §160 says never
+    /// silently accept that.
+    ///
+    /// You cannot notice a change without remembering what you saw. This is
+    /// where it is remembered.
+    ///
+    /// **CloudMapped's own record, not the user's.** The estate's existing code
+    /// lets the `ssh` command read and write `~/.ssh/known_hosts`, so the app
+    /// silently edits a file shared with the user's own sessions and has no way
+    /// to show them a fingerprint or explain a change. Keeping our own means we
+    /// can do both, and means CloudMapped never alters something the user
+    /// maintains by hand.
+    private static func applySixthStep(to db: SQLiteStore) throws {
+        try db.execute("""
+            CREATE TABLE ssh_known_hosts (
+                host          TEXT    NOT NULL,
+                port          INTEGER NOT NULL,
+                algorithm     TEXT    NOT NULL,
+                public_key    TEXT    NOT NULL,
+                fingerprint   TEXT    NOT NULL,
+                first_seen_at INTEGER NOT NULL,
+                last_seen_at  INTEGER NOT NULL,
+                PRIMARY KEY (host, port, algorithm)
+            ) STRICT;
+            """)
     }
 
     /// Step 5: what runs next, and when.

@@ -115,3 +115,21 @@ Removing a component is the same sequence in reverse, with one addition: the ent
 | 3 | Is the notice obligation discharged per distribution channel? A Direct-distribution build may include components an App Store build cannot, so the two would carry different notices. Whether CloudMapped ever ships more than one channel is not settled. | — |
 | 4 | Who reviews a proposed dependency's licence, and is engineering judgement sufficient or is legal review required before a copyleft-adjacent component is adopted? No reviewer has been named. | — |
 | 5 | Are third-party components used only in CI or development tooling — never shipped — in scope for this register? §105 does not distinguish, and the redistribution obligations that motivate this file do not apply to them. | — |
+
+---
+
+## apple/swift-nio-ssh
+
+Version 0.15.0. Copyright the SwiftNIO SSH project authors.
+Licensed under the Apache License, Version 2.0.
+
+Brings with it, all under the same licence: `apple/swift-nio`,
+`apple/swift-nio-crypto` dependencies (`apple/swift-crypto`), and
+`apple/swift-atomics`.
+
+The full licence text is at <https://www.apache.org/licenses/LICENSE-2.0>, and a
+copy accompanies the package in its own repository.
+
+CloudMapped uses this package **unmodified**, as an external dependency resolved
+by Swift Package Manager and pinned to an exact version. The SFTP layer above it
+is CloudMapped's own work and is not part of this package.

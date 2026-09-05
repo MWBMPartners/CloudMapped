@@ -68,15 +68,24 @@ final class RemoteItemStoreTests: XCTestCase {
         XCTAssertTrue(steps.isEmpty)
     }
 
-    /// §155 names seventeen kinds of record. Three are built. Saying that out
-    /// loud in a test stops the number drifting quietly upward in conversation
-    /// while the code stays where it is.
-    func testOnlyTheThreeTablesWithRealUsersExist() throws {
+    /// §155 names seventeen kinds of record. **Three** are built. Saying that
+    /// out loud in a test stops the number drifting quietly upward in
+    /// conversation while the code stays where it is.
+    ///
+    /// `ssh_known_hosts` is deliberately counted separately: it is not one of
+    /// §155's seventeen at all. It records which SSH servers have been met
+    /// before, which is a security matter rather than a description of the
+    /// user's files, and lumping it in would make the count of §155 entities
+    /// look like four when it is three.
+    func testOnlyTheThreeEntitiesWithRealUsersExist() throws {
         let store = try openStore()
         let tables = try store.query(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name;"
         ) { $0.text(0) ?? "" }
-        XCTAssertEqual(tables, ["provider_connections", "remote_items", "transfers"])
+
+        let fromTheSeventeen = tables.filter { $0 != "ssh_known_hosts" }
+        XCTAssertEqual(fromTheSeventeen, ["provider_connections", "remote_items", "transfers"])
+        XCTAssertTrue(tables.contains("ssh_known_hosts"))
     }
 
     // MARK: - Identity, which is the whole point
