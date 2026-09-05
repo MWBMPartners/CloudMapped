@@ -109,7 +109,15 @@ public struct ByteChunks: AsyncSequence, Sendable {
         }
     }
 
-    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(read: makeReader()) }
+    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(read: reader()) }
+
+    /// A fresh reader, as a plain function that hands over the next piece.
+    ///
+    /// The same thing `makeAsyncIterator` uses. Exposed because something that
+    /// wraps a sequence — to count the bytes going past, say, or work out their
+    /// fingerprint — needs to hold the reader itself, and an iterator is a value
+    /// that has to be mutated, which cannot be shared between tasks.
+    public func reader() -> @Sendable () async throws -> Data? { makeReader() }
 
     /// Where one reader has got to. A small locked box rather than an actor,
     /// because taking the next slice of a block of memory is not worth an
