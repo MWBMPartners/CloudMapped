@@ -35,6 +35,27 @@ public actor MockProvider: StorageProvider {
 
     // MARK: - Shape
 
+    /// When in an operation's lifetime a fault fires.
+    ///
+    /// This distinction is the whole point of the type. A fault that fires
+    /// BEFORE the mutation means nothing was stored — which is the *easy* case,
+    /// because there is nothing to reconcile.
+    ///
+    /// The dangerous case is the other one: **the destination committed the
+    /// object and the caller never learned it.** That is what `finalising`
+    /// models (§65), what §66's reconciliation exists for, and what ADR-0008
+    /// calls the ambiguity recovery must resolve by asking the destination what
+    /// it holds rather than re-issuing the call. Without this phase it could not
+    /// be simulated at all, so the most safety-critical recovery path in the
+    /// product had no test. Cross-review R-003 finding 12.
+    public enum FaultPhase: String, Sendable, Hashable, CaseIterable {
+        /// Fails before any state changes. Nothing was stored.
+        case beforeMutation
+        /// The mutation SUCCEEDS, then the call fails. The provider holds the
+        /// object; the caller sees an error and does not know that.
+        case afterMutationBeforeResponse
+    }
+
     /// A scheduled fault: the Nth call to `operation` fails with `error`.
     ///
     /// Indexed by call, not by time, so behaviour never depends on scheduling.
@@ -43,11 +64,18 @@ public actor MockProvider: StorageProvider {
         /// Zero-based index of the call to fail.
         public let callIndex: Int
         public let error: ProviderError
+        public let phase: FaultPhase
 
-        public init(operation: ProviderOperation, callIndex: Int, error: ProviderError) {
+        public init(
+            operation: ProviderOperation,
+            callIndex: Int,
+            error: ProviderError,
+            phase: FaultPhase = .beforeMutation
+        ) {
             self.operation = operation
             self.callIndex = callIndex
             self.error = error
+            self.phase = phase
         }
     }
 
@@ -191,7 +219,9 @@ public actor MockProvider: StorageProvider {
         let index = callCounts[operation, default: 0]
         callCounts[operation] = index + 1
 
-        if let fault = configuration.faults.first(where: { $0.operation == operation && $0.callIndex == index }) {
+        if let fault = configuration.faults.first(where: {
+            $0.operation == operation && $0.callIndex == index && $0.phase == .beforeMutation
+        }) {
             throw fault.error
         }
         if configuration.latency > .zero {
@@ -200,6 +230,18 @@ public actor MockProvider: StorageProvider {
             try await Task.sleep(for: configuration.latency)
         }
         return index
+    }
+
+    /// Fires a fault scheduled for AFTER the mutation has been applied.
+    ///
+    /// Call sites invoke this once state has changed but before returning, so
+    /// the provider genuinely holds the result while the caller sees a failure.
+    private func afterMutation(_ operation: ProviderOperation, _ ticket: Int) throws {
+        if let fault = configuration.faults.first(where: {
+            $0.operation == operation && $0.callIndex == ticket && $0.phase == .afterMutationBeforeResponse
+        }) {
+            throw fault.error
+        }
     }
 
     private func checksum(_ data: Data) -> String? {
@@ -254,7 +296,7 @@ public actor MockProvider: StorageProvider {
         to container: RemoteItemID?,
         maximumChunkBytes: Int = 64 * 1024
     ) async throws -> RemoteItem {
-        try await begin(.upload, mutating: true)
+        let ticket = try await begin(.upload, mutating: true)
         if name.isEmpty { throw ProviderError.invalidName(name) }
 
         // Read the source in bounded chunks, exactly as a real provider would.
@@ -291,6 +333,10 @@ public actor MockProvider: StorageProvider {
         )
         items[remoteID] = item
         contents[remoteID] = data
+        // The object is now genuinely stored. A fault fired here leaves the
+        // provider holding it while the caller sees an error — the exact
+        // ambiguity §66 requires reconciliation for.
+        try afterMutation(.upload, ticket)
         return item
     }
 
@@ -335,11 +381,12 @@ public actor MockProvider: StorageProvider {
             remoteChecksum: existing.remoteChecksum
         )
         items[item] = renamed
+        try afterMutation(.rename, ticket)
         return renamed
     }
 
     public func delete(_ item: RemoteItemID) async throws {
-        try await begin(.delete, mutating: true)
+        let ticket = try await begin(.delete, mutating: true)
         guard let existing = items[item] else { throw ProviderError.notFound(item) }
 
         // Deleting a container that still has contents used to remove only the
@@ -353,6 +400,7 @@ public actor MockProvider: StorageProvider {
 
         items.removeValue(forKey: item)
         contents.removeValue(forKey: item)
+        try afterMutation(.delete, ticket)
     }
 
     public func createContainer(named name: String, in parent: RemoteItemID?) async throws -> RemoteItem {

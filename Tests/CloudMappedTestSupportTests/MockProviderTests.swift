@@ -417,4 +417,92 @@ final class MockProviderTests: XCTestCase {
             )
         }
     }
+
+    // MARK: - Fault phases: the ambiguity recovery exists for (#58, R-003 #12)
+
+    /// **The dangerous case.** The destination committed the object and the
+    /// caller never learned it. Before fault phases existed this could not be
+    /// simulated at all, so the most safety-critical recovery path in the
+    /// product — §66's reconciliation, and the way out of `finalising` — had no
+    /// test behind it.
+    func testAPostMutationFaultLeavesTheObjectAtTheProvider() async throws {
+        let p = capable {
+            $0.faults = [.init(operation: .upload, callIndex: 0,
+                               error: .indeterminate(detail: "completion timed out"),
+                               phase: .afterMutationBeforeResponse)]
+        }
+
+        do {
+            _ = try await p.upload(bytes("payload"), name: "ghost.txt", to: nil)
+            XCTFail("the post-mutation fault did not fire")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .indeterminate(detail: "completion timed out"))
+            XCTAssertFalse(error.isRetryable, "retrying an unknown outcome creates duplicates")
+            XCTAssertTrue(error.requiresReconciliation)
+        }
+
+        // The caller saw a failure. The provider disagrees.
+        let count = await p.itemCount()
+        XCTAssertEqual(count, 1, "the object IS stored despite the caller seeing an error")
+
+        // Reconciliation — asking the destination what it holds, per §66 — finds
+        // it. A naive retry would have produced a second copy.
+        let page = try await p.listContainer(nil, pageToken: nil)
+        XCTAssertEqual(page.items.map(\.name), ["ghost.txt"])
+    }
+
+    /// The contrast case: a fault before the mutation leaves nothing behind, so
+    /// a retry is safe. Distinguishing the two is the entire point.
+    func testAPreMutationFaultLeavesNothingBehind() async throws {
+        let p = capable {
+            $0.faults = [.init(operation: .upload, callIndex: 0,
+                               error: .transient(underlying: "connection reset"),
+                               phase: .beforeMutation)]
+        }
+        do {
+            _ = try await p.upload(bytes("payload"), name: "never.txt", to: nil)
+            XCTFail("the fault did not fire")
+        } catch let error as ProviderError {
+            XCTAssertTrue(error.isRetryable)
+            XCTAssertFalse(error.requiresReconciliation)
+        }
+        let count = await p.itemCount()
+        XCTAssertEqual(count, 0, "nothing should have been stored")
+    }
+
+    /// A delete that succeeded but failed to report is equally ambiguous, and in
+    /// the opposite direction: retrying it would report `notFound` and could be
+    /// mistaken for the item never having existed.
+    func testAPostMutationFaultOnDeleteStillRemovesTheItem() async throws {
+        let p = capable {
+            $0.faults = [.init(operation: .delete, callIndex: 0,
+                               error: .indeterminate(detail: "timeout"),
+                               phase: .afterMutationBeforeResponse)]
+        }
+        let item = try await p.upload(bytes("x"), name: "x", to: nil)
+        do {
+            try await p.delete(item.remoteID)
+            XCTFail("the post-mutation fault did not fire")
+        } catch let error as ProviderError {
+            XCTAssertTrue(error.requiresReconciliation)
+        }
+        let count = await p.itemCount()
+        XCTAssertEqual(count, 0, "the delete DID take effect despite the reported failure")
+    }
+
+    /// An unsupported operation is refused before any fault is consumed, so
+    /// capability enforcement stays predictable no matter what is scheduled.
+    func testUnsupportedOperationTakesPrecedenceOverAScheduledFault() async throws {
+        var c = MockProvider.Configuration(manifest: MockProvider.uploadOnlyManifest())
+        c.faults = [.init(operation: .delete, callIndex: 0, error: .transient(underlying: "x"))]
+        let p = MockProvider(configuration: c)
+        let item = try await p.upload(bytes("x"), name: "x", to: nil)
+        do {
+            try await p.delete(item.remoteID)
+            XCTFail("should have been refused")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .unsupportedOperation(.delete),
+                           "capability enforcement must precede fault injection")
+        }
+    }
 }
