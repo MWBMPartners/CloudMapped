@@ -39,6 +39,7 @@ public enum CloudMappedSchema {
     /// Every step, in order. **Append only. Never edit an existing entry.**
     public static let ledger = MigrationPlanner(migrations: [
         Migration(id: 1, name: "connections, remote items and transfers"),
+        Migration(id: 2, name: "one owner at a time for each transfer"),
     ])
 
     /// The version a fresh build produces.
@@ -56,6 +57,7 @@ public enum CloudMappedSchema {
         try store.migrate(using: ledger, destructiveStepsApproved: destructiveStepsApproved) { step, db in
             switch step.id {
             case 1: try applyFirstStep(to: db)
+            case 2: try applySecondStep(to: db)
             default:
                 // A step in the ledger with no code behind it would advance the
                 // version and change nothing, so the database would claim a
@@ -64,6 +66,39 @@ public enum CloudMappedSchema {
                     "step \(step.id) (\(step.name)) is listed but has no instructions")
             }
         }
+    }
+
+    /// Step 2: who currently owns each transfer.
+    ///
+    /// §65 rule 4: a job is carried out by exactly one process at a time. Without
+    /// this, the app, a background service and a Finder extension could each
+    /// pick up the same job after a restart and all send the same file — which
+    /// is how a user ends up with three copies, or with three attempts racing
+    /// each other's recovery and none of them able to say what happened.
+    ///
+    /// An ADDED step rather than a change to step 1, because somebody's database
+    /// has already run step 1. Editing it now would mean their database and a
+    /// fresh one end up different shapes while both claim to be version 1, and
+    /// every bug after that is unreproducible.
+    private static func applySecondStep(to db: SQLiteStore) throws {
+        // Who holds it. Empty means nobody.
+        try db.execute("ALTER TABLE transfers ADD COLUMN owner TEXT;")
+        // When their claim runs out. A process that dies cannot release its own
+        // claim, so a claim that is never renewed has to expire on its own or
+        // the job would be stuck for ever.
+        try db.execute("ALTER TABLE transfers ADD COLUMN owner_expires_at INTEGER;")
+        // How many times this job has been claimed, counting up and never
+        // resetting.
+        //
+        // This is the part that makes an expired claim safe to take over. The
+        // awkward case is not a process that died — it is one that is merely
+        // slow, still alive, and about to carry on working on a job somebody
+        // else has now taken. The number lets the slow one find out: it holds
+        // the number it was given, and anything it tries to do is checked
+        // against the current one. A stale number means it lost the job while
+        // it was not looking, and it stops.
+        try db.execute("ALTER TABLE transfers ADD COLUMN claim_number INTEGER NOT NULL DEFAULT 0;")
+        try db.execute("CREATE INDEX transfers_by_owner ON transfers (owner, owner_expires_at);")
     }
 
     /// Step 1: the three kinds of record that code actually uses today.

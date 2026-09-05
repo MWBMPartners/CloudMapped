@@ -87,7 +87,15 @@ The journal must survive **UI crash, service restart, worker restart, reboot and
 4. **One owner at a time, by lease.** A job is executed by exactly one process holding a lease with an expiry. A process that dies leaves an expired lease; another may then claim the job — but claiming it means entering recovery (section 9), never resuming blind. This is what prevents the Agent, the Service and an embedded runtime in a host application from executing the same job twice.
 5. **The journal is separate from the receipt.** A `TransferReceipt` (§20) is durable evidence of a completed job that a consuming application may store. The journal is CloudMapped's own operational record. Compaction, retention and privacy rules differ, and conflating them would either bloat the receipt or lose the audit trail.
 
-### 3.4 What each failure mode requires on recovery
+### 3.4 Recovery leaves its own kind of record
+
+An ordinary transfer never jumps from "failed" to "finished". Recovery legitimately does — a job that failed halfway can turn out to have completed after all, once the destination is asked. Section 3.2's table of allowed changes does not list that jump, and it should not: widening it would mean nobody could tell a normal transfer from a repaired one.
+
+So a recovery change is a **different kind of record**, with its own word on the line. Somebody reading a journal after an incident sees at a glance where recovery stepped in, and a reason saying what was found that justified the jump.
+
+The validator accepts the jump but refuses one specific dishonesty: **an ending cannot be recorded while something is still unanswered.** Declaring a job finished, failed for good, or cancelled while nobody has established what the destination did closes the record on a question that was never asked. That is the exact mistake the whole write-ahead discipline exists to prevent, so the record itself refuses it.
+
+### 3.5 What each failure mode requires on recovery
 
 | Failure | What is lost | What must survive | Recovery obligation |
 | --- | --- | --- | --- |
@@ -109,7 +117,20 @@ Staging must therefore not live anywhere the operating system may clear between 
 
 This is the single rule §66 states, and it is the difference between a transfer engine and a retry loop. A retry begins by asking the destination what it currently holds; it does not begin by re-sending.
 
-### 4.1 The three questions
+### 4.1 You cannot follow this rule without a way to ask
+
+Reconciliation begins by asking the destination what it holds. That requires the destination to be *askable*, so every provider must answer one question: **what do you hold at this location?**
+
+This is part of the provider contract rather than an optional capability, because the rule above is not optional. A provider that genuinely cannot answer — an upload-only service, which §31 requires the design to accommodate — must say so outright rather than answering "nothing". "I cannot tell you" and "there is nothing there" are completely different, and acting on the second when the first was true is exactly how a file gets uploaded twice or deleted once too often. Saying so makes the consequence visible: a job interrupted against such a provider is set aside for a person rather than resolved automatically.
+
+**Knowing where to ask is itself a problem.** After an interrupted upload, the identifier the service assigned is often precisely what never arrived — it was in the reply that was lost. So reconciliation works two ways:
+
+- Where the service addresses files by a name CloudMapped chose, it asks about that name directly.
+- Where the service hands out its own identifiers, it looks in the folder for something by the name that was asked for. Three answers fall out: nothing there means it is safe to send again; exactly one thing means judge it on size or fingerprint; **more than one means an earlier attempt already sent it twice**, and which copy to keep is a person's decision — not something an automatic retry should make worse by adding a third.
+
+A service that hands out its own identifiers *and* cannot list a folder leaves no way to find out at all. That is reported honestly and the job waits.
+
+### 4.2 The three questions
 
 Before any repeat, the engine answers, in order:
 
@@ -119,7 +140,7 @@ Before any repeat, the engine answers, in order:
 
 If the answer to all three is no, the operation is not retried automatically. It becomes a `terminalFailure` with an explainable cause and, where a partial artefact exists, a quarantine (section 9). Choosing to stop is a correct outcome.
 
-### 4.2 Strategy by operation class
+### 4.3 Strategy by operation class
 
 | Operation | Hazard if blindly repeated | Reconciliation strategy |
 | --- | --- | --- |
@@ -133,11 +154,21 @@ If the answer to all three is no, the operation is not retried automatically. It
 | **Signed URL refresh** | None; nothing durable changes. | Freely repeatable. Refresh must not restart a byte stream that is still valid (section 5.3). |
 | **Local staging cleanup** | Deleting a partial that a recovering job still needs. | Governed entirely by §168 — section 9 below. Delete only on proof. |
 
-### 4.3 Failure classification drives retry, not the reverse
+### 4.4 Failure classification drives retry, not the reverse
 
 Retries are budgeted per classification, not applied uniformly. The estate already contains a workable shape to build on: MeedyaConverter retries with bounded backoff on 429, 500, 502, 503 and 504 while failing fast on 401, 403, 404 and 409, and a sibling Rust codebase buckets errors into authentication, network, codec, input/output, timeout and DNS categories by substring match — deliberately, because that classification survived several upstream message-format rewrites — and pairs each bucket with plain-English remediation. CloudMapped adopts the shape and adds what neither has: a classification is only permitted to trigger a retry once reconciliation has established what the destination holds.
 
 A retry budget is bounded, jittered, and honours `Retry-After` where the provider supplies it. Exhausting the budget is `terminalFailure`, not an infinite loop — and the estate's other cautionary precedent applies: a sibling retry path that decrements a counter and immediately re-runs, with no jitter, no `Retry-After` and no circuit breaker, is precisely what CloudMapped must not reproduce.
+
+### 4.5 What of this exists in code today
+
+Being specific, because a design document that reads as a description of working software is worse than no document at all.
+
+**Built and tested:** the journal and its write-ahead discipline; the at-most-one-unanswered-operation rule, enforced rather than hoped for; the fourteen states and their allowed changes; the recovery record described in section 3.4; preflight; reconciliation in both the known-identifier and search-the-folder forms; the register that answers "what was I in the middle of?" after a crash; and an engine that carries an upload from preflight to completion, records every step, and refuses to repeat anything whose outcome it does not know.
+
+**Not built:** leases (section 3.3 rule 4) — nothing yet stops two processes claiming the same job, and until that exists the engine must not be run from more than one process. Retry budgets and backoff. Resume of a *part-completed* transfer, as opposed to reconciliation of a completed-or-not one. Multipart session adoption on recovery. Verification beyond a size comparison. Quarantine as a durable state. Downloads through the engine at all.
+
+**Never run against a real service.** Everything above is exercised against a pretend one.
 
 ---
 
