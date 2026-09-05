@@ -1,0 +1,6 @@
+// CloudMapped — Release.xcconfig
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+#include "Shared.xcconfig"
+
+SWIFT_OPTIMIZATION_LEVEL = -O
+ENABLE_TESTABILITY = NO

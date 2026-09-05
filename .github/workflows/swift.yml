@@ -76,8 +76,48 @@ jobs:
           fi
           echo "OK — Package.swift declares platform targets only."
 
+      - name: The macOS deployment floor must agree across all manifests (D-006)
+        run: bash scripts/check-deployment-floor.sh
+
       - name: Build the platform alone
         run: swift build -v 2>&1 | tail -20
 
       - name: Test
         run: swift test
+
+  app:
+    # The application-side targets, which SwiftPM cannot build (ADR-0006).
+    # Kept a separate job so the platform gate above stays fast and stays the
+    # thing that actually proves ADR-0013's boundary.
+    name: app
+    runs-on: macos-15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project from project.yml (D-005)
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec project.yml
+          # The generated project is gitignored and must never be committed.
+          if git status --porcelain | grep -q '\.xcodeproj'; then
+            echo "::error::The generated .xcodeproj is not being ignored."
+            exit 1
+          fi
+          echo "OK — project generated and correctly ignored."
+
+      - name: Build unsigned
+        # Unsigned on purpose: OG-7 has not supplied an Apple Developer Team ID,
+        # so there is no identity to sign with. This proves the target graph and
+        # the application-to-platform dependency compile; it proves nothing about
+        # signing, notarisation or Gatekeeper, and must not be read as doing so.
+        run: |
+          set -euo pipefail
+          xcodebuild -project CloudMapped.xcodeproj \
+                     -scheme CloudMapped \
+                     -configuration Debug \
+                     -destination 'platform=macOS' \
+                     build CODE_SIGNING_ALLOWED=NO 2>&1 | tail -30

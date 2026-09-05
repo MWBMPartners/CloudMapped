@@ -1,0 +1,81 @@
+# =============================================================================
+# CloudMapped — project.yml
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+# Proprietary and confidential.
+#
+# PURPOSE
+#   The XcodeGen specification for CloudMapped's application-side targets.
+#   `xcodegen generate` produces CloudMapped.xcodeproj from this file; the
+#   generated project is gitignored and is never edited by hand.
+#
+# WHY THIS EXISTS
+#   Decision D-005 / ADR-0006. SwiftPM has no app-extension target type, and §44
+#   requires an NSFileProviderReplicatedExtension, so an Xcode project is
+#   required. XcodeGen is the CHOSEN way to produce one — the alternative, a
+#   hand-maintained .xcodeproj, was rejected because .pbxproj merge conflicts are
+#   unmanageable and because target, entitlement and signing configuration is far
+#   easier to review as one declarative file.
+#
+#   Note what is NOT here: the platform itself. CloudMappedCore is consumed as a
+#   local Swift package, so the dependency runs application -> platform and never
+#   the reverse (ADR-0013). The `swift` CI workflow builds the package with no
+#   application present, which is what keeps that honest.
+#
+# HISTORY
+#   The deployment floor is declared in BOTH this file and Package.swift, and
+#   they must agree. Standalone SwiftPM reads neither project.yml nor
+#   PlatformCapability — a correction from cross-review R-002, which caught
+#   ADR-0007 claiming otherwise.
+# =============================================================================
+
+name: CloudMapped
+
+options:
+  # Pinned deliberately. The emitted project format comes from these spec keys
+  # and XcodeGen's defaults, NOT from whichever Xcode happens to be installed —
+  # a correction from cross-review R-002. Pinning keeps regeneration
+  # deterministic across machines and CI.
+  minimumXcodeGenVersion: "2.42.0"
+  createIntermediateGroups: true
+  deploymentTarget:
+    macOS: "15.0"
+  groupSortPosition: top
+  generateEmptyDirectories: false
+
+configs:
+  Debug: debug
+  Release: release
+
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
+
+packages:
+  CloudMapped:
+    path: .
+
+targets:
+  CloudMapped:
+    type: application
+    platform: macOS
+    sources:
+      - path: Apps/CloudMapped
+    dependencies:
+      - package: CloudMapped
+        product: CloudMappedCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ltd.mwbmpartners.cloudmapped
+        PRODUCT_NAME: CloudMapped
+        # Let Xcode synthesise Info.plist from the INFOPLIST_KEY_* settings
+        # below rather than checking a plist into the repository. One fewer
+        # file to drift, and the keys stay reviewable in this spec.
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: CloudMapped
+        INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright © 2026 MWBM Partners Ltd. All rights reserved."
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        # No App Sandbox entitlement is declared yet, and no App Group.
+        # OG-6 has not agreed the App Group identifier, and it is case-sensitive
+        # at codesign time — the estate already contains two bundle identifiers
+        # differing only by letter case. Guessing it would produce a silent
+        # entitlement failure, so it is deliberately absent rather than invented.
