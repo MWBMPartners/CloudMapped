@@ -253,4 +253,103 @@ final class TransferRecoveryPassTests: XCTestCase {
         let results = try await makePass(provider).run()
         XCTAssertTrue(results.isEmpty, "a finished job was swept: \(results)")
     }
+
+    // MARK: - Setting a job aside for a person
+
+    /// A job handed to a person must be WRITTEN DOWN as such. Otherwise the next
+    /// startup asks the destination the same question, reaches the same
+    /// conclusion and reports it again, for ever.
+    func testAJobHandedToAPersonIsWrittenDownAndNotSweptAgain() async throws {
+        let provider = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+        _ = try await provider.upload(InMemoryPayload("not ours at all"), name: "clash.txt",
+                                      to: nil, maximumChunkBytes: 64)
+        let id = UUID()
+        let path = journalURL(id)
+        try await register.record(
+            job: id, connection: account, state: .transferring, journalPath: path.path, at: when,
+            targetName: "clash.txt", sourceSizeBytes: 4,
+            sourceChecksum: fingerprint("ours"), verification: .strong)
+        let journal = try JobJournal(job: id, store: AppendOnlyJournalStore(url: path),
+                                     process: .backgroundService, clock: { [when] in when })
+        try await journal.transition(to: .validating, reason: "checking")
+        try await journal.transition(to: .transferring, reason: "sending")
+        do {
+            _ = try await journal.attempting("upload clash.txt") {
+                throw ProviderError.indeterminate(detail: "no answer")
+            }
+        } catch {}
+        await journal.close()
+
+        let first = try await makePass(provider).run()
+        XCTAssertEqual(first.count, 1)
+        XCTAssertTrue(first[0].needsAttention)
+
+        // Written down, with an explanation somebody could actually act on.
+        let waiting = try await register.setAside()
+        XCTAssertEqual(waiting.map(\.job), [id])
+        XCTAssertNotNil(waiting.first?.setAsideReason)
+        XCTAssertFalse(waiting.first?.setAsideReason?.isEmpty ?? true)
+
+        // And not swept again, so the report does not repeat for ever.
+        let second = try await makePass(provider).run()
+        XCTAssertTrue(second.isEmpty, "a job waiting for a person was swept again: \(second)")
+    }
+
+    /// The list of files CloudMapped has given up on has to be reachable. One
+    /// that is not looks exactly like a file it was never asked about.
+    func testTheListOfJobsWaitingForAPersonCanBeRead() async throws {
+        try await register.record(job: UUID(), connection: account, state: .retryableFailure,
+                                  journalPath: "/nowhere", at: when)
+        let stuck = try await register.unfinished()
+        XCTAssertEqual(stuck.count, 1)
+
+        try await register.setAside(stuck[0].job, because: "something needs looking at", at: when)
+        let waiting = try await register.setAside()
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertEqual(waiting[0].setAsideReason, "something needs looking at")
+        XCTAssertTrue(waiting[0].isSetAside)
+
+        // Once dealt with, it goes back into ordinary circulation.
+        try await register.bringBack(stuck[0].job, at: when)
+        let backInPlay = try await register.unfinished()
+        XCTAssertEqual(backInPlay.count, 1)
+        XCTAssertFalse(backInPlay[0].isSetAside)
+        let stillWaiting = try await register.setAside()
+        XCTAssertTrue(stillWaiting.isEmpty)
+    }
+
+    /// Being unable to reach a service is very likely temporary — no internet, a
+    /// laptop just woken. Writing the job off for a person would turn a
+    /// five-minute outage into a pile of manual work.
+    func testAServiceThatCannotBeReachedDoesNotWriteTheJobOff() async throws {
+        let provider = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+        let job = try await interruptedJob(named: "later.txt", contents: "here", on: provider)
+
+        struct NoInternet: Error {}
+        let instant = when
+        let pass = TransferRecoveryPass(
+            register: register,
+            leases: JobLeases(store: store, ownerKind: .backgroundService, clock: { instant }),
+            engine: TransferEngine(process: .backgroundService, clock: { instant }),
+            openJournal: { id, path in
+                try JobJournal(job: id, store: AppendOnlyJournalStore(url: URL(fileURLWithPath: path)),
+                               process: .backgroundService, clock: { instant })
+            },
+            providerFor: { _ in throw NoInternet() })
+
+        let results = try await pass.run()
+        XCTAssertEqual(results.count, 1)
+        XCTAssertTrue(results[0].needsAttention)
+
+        let waiting = try await register.setAside()
+        XCTAssertTrue(waiting.isEmpty, "a temporary outage wrote the job off for a person")
+
+        // And once the service is reachable again, the ordinary sweep resolves it.
+        let later = try await makePass(provider).run()
+        XCTAssertEqual(later.count, 1)
+        guard case .finished = later[0].outcome else {
+            return XCTFail("got \(later[0].outcome)")
+        }
+        _ = job
+    }
 }

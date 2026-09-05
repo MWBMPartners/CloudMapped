@@ -55,6 +55,13 @@ public struct RegisteredTransfer: Sendable, Hashable {
     public let sourceSizeBytes: Int64?
     public let sourceChecksum: String?
     public let verification: VerificationLevel
+    /// When this was set aside for a person, if it was.
+    public let setAsideAt: Date?
+    /// A plain account of what was found and what was deliberately not done.
+    public let setAsideReason: String?
+
+    /// Whether somebody has to look at this before anything else happens.
+    public var isSetAside: Bool { setAsideAt != nil }
 
     public init(
         job: UUID, connection: UUID, item: UUID?, state: TransferState,
@@ -63,8 +70,11 @@ public struct RegisteredTransfer: Sendable, Hashable {
         targetName: String? = nil, targetContainer: RemoteItemID? = nil,
         targetIdentifier: RemoteItemID? = nil,
         sourceSizeBytes: Int64? = nil, sourceChecksum: String? = nil,
-        verification: VerificationLevel = .standard
+        verification: VerificationLevel = .standard,
+        setAsideAt: Date? = nil, setAsideReason: String? = nil
     ) {
+        self.setAsideAt = setAsideAt
+        self.setAsideReason = setAsideReason
         self.job = job
         self.connection = connection
         self.item = item
@@ -144,6 +154,43 @@ public actor TransferRegister {
         }
     }
 
+    /// Sets a transfer aside for a person, with a plain account of why.
+    ///
+    /// **Nothing at the destination is touched.** Setting aside is the third
+    /// rung of §168's ladder — carry on if safe, try again if safe, set aside if
+    /// uncertain, remove only what is proven obsolete — and it exists precisely
+    /// so that uncertainty has somewhere to go other than a guess.
+    public func setAside(_ job: UUID, because reason: String, at moment: Date = Date()) throws {
+        try store.run("""
+            UPDATE transfers SET set_aside_at = ?, set_aside_reason = ?, updated_at = ?
+            WHERE job = ?;
+            """, [.integer(Int64(moment.timeIntervalSince1970)), .text(reason),
+                  .integer(Int64(moment.timeIntervalSince1970)), .text(job.uuidString)])
+        guard store.lastChangeCount == 1 else {
+            throw SQLiteStore.StoreError.sql(
+                "no transfer is listed under \(job), so it could not be set aside")
+        }
+    }
+
+    /// Puts a transfer back into ordinary circulation, after somebody has dealt
+    /// with whatever was wrong.
+    public func bringBack(_ job: UUID, at moment: Date = Date()) throws {
+        try store.run("""
+            UPDATE transfers SET set_aside_at = NULL, set_aside_reason = NULL, updated_at = ?
+            WHERE job = ?;
+            """, [.integer(Int64(moment.timeIntervalSince1970)), .text(job.uuidString)])
+    }
+
+    /// Everything waiting for a person.
+    ///
+    /// This list has to be reachable, or a file CloudMapped quietly gave up on
+    /// looks exactly like a file it was never asked about.
+    public func setAside() throws -> [RegisteredTransfer] {
+        try store.query(
+            Self.columns + " WHERE set_aside_at IS NOT NULL ORDER BY set_aside_at;",
+            [], read: Self.read)
+    }
+
     public func transfer(_ job: UUID) throws -> RegisteredTransfer? {
         try store.query(Self.columns + " WHERE job = ?;", [.text(job.uuidString)], read: Self.read).first
     }
@@ -160,8 +207,14 @@ public actor TransferRegister {
         // The state names are this file's own constants, not anything a user or
         // a server supplied, so putting them straight into the text is safe here.
         // Every value that comes from outside goes in as a separate value.
+        // Anything set aside is deliberately EXCLUDED. It is not unfinished work
+        // waiting to be picked up; it is work waiting for a person. Sweeping it
+        // again every startup would ask the destination the same question,
+        // reach the same conclusion and report it again, for ever — while
+        // burying the jobs that genuinely could be resolved.
         return try store.query(
-            Self.columns + " WHERE state NOT IN (\(finished)) ORDER BY created_at;",
+            Self.columns + " WHERE state NOT IN (\(finished)) AND set_aside_at IS NULL "
+            + "ORDER BY created_at;",
             [], read: Self.read)
     }
 
@@ -172,7 +225,8 @@ public actor TransferRegister {
     private static let columns = """
         SELECT job, connection, item, state, journal_path, created_at, updated_at,
                operation, target_name, target_container, target_identifier,
-               source_size_bytes, source_checksum, verification
+               source_size_bytes, source_checksum, verification,
+               set_aside_at, set_aside_reason
         FROM transfers
         """
 
@@ -201,6 +255,9 @@ public actor TransferRegister {
             targetIdentifier: row.text(10).map { RemoteItemID($0) },
             sourceSizeBytes: row.integer(11),
             sourceChecksum: row.text(12),
-            verification: row.text(13).flatMap(VerificationLevel.init(rawValue:)) ?? .standard)
+            verification: row.text(13).flatMap(VerificationLevel.init(rawValue:)) ?? .standard,
+            setAsideAt: row.isNull(14) ? nil
+                : Date(timeIntervalSince1970: TimeInterval(row.integer(14) ?? 0)),
+            setAsideReason: row.text(15))
     }
 }

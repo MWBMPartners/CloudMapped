@@ -41,6 +41,7 @@ public enum CloudMappedSchema {
         Migration(id: 1, name: "connections, remote items and transfers"),
         Migration(id: 2, name: "one owner at a time for each transfer"),
         Migration(id: 3, name: "enough about a transfer to pick it up again"),
+        Migration(id: 4, name: "setting a transfer aside for a person"),
     ])
 
     /// The version a fresh build produces.
@@ -60,6 +61,7 @@ public enum CloudMappedSchema {
             case 1: try applyFirstStep(to: db)
             case 2: try applySecondStep(to: db)
             case 3: try applyThirdStep(to: db)
+            case 4: try applyFourthStep(to: db)
             default:
                 // A step in the ledger with no code behind it would advance the
                 // version and change nothing, so the database would claim a
@@ -68,6 +70,26 @@ public enum CloudMappedSchema {
                     "step \(step.id) (\(step.name)) is listed but has no instructions")
             }
         }
+    }
+
+    /// Step 4: setting a transfer aside for a person.
+    ///
+    /// §168's ladder is: carry on if it is safe, try again if it is safe, SET IT
+    /// ASIDE if it is uncertain, and remove something only when it is proven to
+    /// be obsolete. The third rung had nowhere to live. Recovery could work out
+    /// that a job needed a person, but nothing wrote that down — so the next
+    /// startup asked the destination all over again, reached the same
+    /// conclusion, and reported it again, for ever.
+    ///
+    /// Worse, nobody could see the list. A file that CloudMapped had quietly
+    /// given up on looked exactly like a file it had never been asked about.
+    private static func applyFourthStep(to db: SQLiteStore) throws {
+        try db.execute("ALTER TABLE transfers ADD COLUMN set_aside_at INTEGER;")
+        // Written for a PERSON to read, not for code to parse. If somebody has
+        // to be asked what to do about their own file, they are owed a plain
+        // account of what was found and what was deliberately not done to it.
+        try db.execute("ALTER TABLE transfers ADD COLUMN set_aside_reason TEXT;")
+        try db.execute("CREATE INDEX transfers_set_aside ON transfers (set_aside_at);")
     }
 
     /// Step 3: enough about a transfer to pick it up again after a crash.

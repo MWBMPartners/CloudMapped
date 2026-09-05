@@ -132,22 +132,32 @@ public struct TransferRecoveryPass: Sendable {
             // A record that cannot be read is NOT a reason to start again from
             // scratch. Something was attempted, and repeating it blindly is
             // exactly what §66 forbids. It is reported and left alone (§156).
+            try? await register.setAside(
+                transfer.job,
+                because: "the job's own written record could not be read (\(error)). Nothing "
+                    + "was sent and nothing was removed: something WAS attempted, and repeating "
+                    + "it without knowing what happened is what causes duplicates (§66, §156).")
             try? await leases.release(claim)
             return RecoveredTransfer(job: transfer.job, outcome: .recordUnreadable("\(error)"))
         }
         defer { Task { await journal.close() } }
 
         guard let destination = transfer.expectedDestination else {
+            let why = "the list does not say where this file was going, so there is nothing "
+                + "to ask the destination about"
+            try? await register.setAside(transfer.job, because: why)
             try? await leases.release(claim)
-            return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson(
-                "the list does not say where this file was going, so there is nothing to ask "
-                + "the destination about"))
+            return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson(why))
         }
 
         let provider: any StorageProvider
         do {
             provider = try await providerFor(transfer.connection)
         } catch {
+            // NOT set aside. Being unable to reach a service is very likely
+            // temporary — no internet, a laptop just woken — and writing the job
+            // off for a person to look at would turn a five-minute outage into a
+            // pile of manual work.
             try? await leases.release(claim)
             return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson(
                 "could not reach the service this job was talking to: \(error)"))
@@ -188,7 +198,7 @@ public struct TransferRecoveryPass: Sendable {
                 precondition: precondition, using: provider)
 
             if let why = outcome.setAsideBecause {
-                return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson(why))
+                return await handOver(transfer, claim: claim, because: why)
             }
             if outcome.finalState == .committed {
                 try? await register.setState(.committed, for: transfer.job)
@@ -200,8 +210,23 @@ public struct TransferRecoveryPass: Sendable {
             return RecoveredTransfer(
                 job: transfer.job, outcome: .readyToTryAgain(risk: outcome.resendRisk))
         } catch {
-            return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson("\(error)"))
+            return await handOver(transfer, claim: claim, because: "\(error)")
         }
+    }
+
+    /// Writes down that a job needs a person, and lets go of it.
+    ///
+    /// Written down rather than merely reported, so the next startup does not
+    /// ask the destination the same question, reach the same conclusion and
+    /// report it again for ever — and so the list of files CloudMapped has given
+    /// up on is somewhere a person can actually see it. Letting go of the job
+    /// matters too: whoever deals with it needs to be able to take it.
+    private func handOver(
+        _ transfer: RegisteredTransfer, claim: JobClaim, because why: String
+    ) async -> RecoveredTransfer {
+        try? await register.setAside(transfer.job, because: why)
+        try? await leases.release(claim)
+        return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson(why))
     }
 
     /// The capability question was already answered when the job was created.
