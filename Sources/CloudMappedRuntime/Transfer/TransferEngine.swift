@@ -293,6 +293,196 @@ public struct TransferEngine: Sendable {
         return .automatic
     }
 
+    // MARK: - Downloads
+
+    /// Fetches a file, resuming from wherever a previous attempt got to.
+    ///
+    /// WHAT IS DIFFERENT ABOUT A DOWNLOAD
+    ///   An interrupted upload leaves uncertainty at the far end: did it arrive?
+    ///   An interrupted download leaves something quite different — a
+    ///   part-finished file on this machine, which is not uncertain at all. We
+    ///   know exactly how much of it we have.
+    ///
+    ///   So a download is not reconciled, it is CONTINUED: ask for everything
+    ///   after what we already hold. That is why it costs nothing to be
+    ///   interrupted repeatedly on a slow connection.
+    ///
+    /// THE TRAP, AND IT IS A SERIOUS ONE
+    ///   Continuing is only safe if the file at the far end is still the same
+    ///   file. If somebody replaced it while we were away, asking for "everything
+    ///   after byte 900,000" splices the end of a NEW version onto the start of
+    ///   an OLD one. The result is a file that is the right length, was never
+    ///   corrupted in transit, and is complete nonsense.
+    ///
+    ///   Nothing about the transfer would notice. So before continuing, the far
+    ///   end is asked whether the file has changed, and if it has, the
+    ///   part-finished copy is thrown away and the download starts again. That
+    ///   is the one case where throwing something away is justified: those bytes
+    ///   belong to a version that no longer exists and can never be finished
+    ///   into anything (§168's "proven obsolete").
+    ///
+    /// WHAT REPLACES THE USER'S FILE, AND WHEN
+    ///   Nothing here does. The bytes go to a holding place and this returns
+    ///   where they are. Putting them in the user's folder is a separate step,
+    ///   taken only after the check below has passed — because a download
+    ///   interrupted at ninety per cent must never have destroyed a good file.
+    public func download(
+        _ item: RemoteItemID,
+        into staging: StagingFile,
+        using provider: any StorageProvider,
+        job: TransferJob,
+        journal: JobJournal,
+        precondition: TransferPrecondition,
+        expectedContentMarker: Generation? = nil
+    ) async throws -> TransferOutcome {
+
+        try await journal.transition(to: .validating, reason: "checking before fetching")
+
+        // What is at the far end now?
+        let remote: RemoteItem?
+        do {
+            remote = try await provider.describe(item)
+        } catch let failure as ProviderError {
+            try await journal.transition(to: .retryableFailure, reason: "\(failure)")
+            throw TransferFailure.providerRefused(failure)
+        }
+        guard let remote else {
+            try await journal.transition(
+                to: .terminalFailure, reason: "there is nothing at \(item) to fetch")
+            throw TransferFailure.providerRefused(.notFound(item))
+        }
+
+        var alreadyHere = try staging.bytesAlreadyHere()
+
+        // THE CHECK THAT PREVENTS TWO VERSIONS BEING SPLICED TOGETHER.
+        var startedAgainBecause: String? = nil
+        if alreadyHere > 0, let expectedContentMarker,
+           let actual = remote.contentGeneration, actual != expectedContentMarker {
+            try staging.discardBecauseItIsProvenUseless()
+            alreadyHere = 0
+            startedAgainBecause = "the file at the far end changed while we were away, so what "
+                + "had already been fetched belonged to a version that no longer exists"
+        }
+
+        // Already complete? Then there is nothing to fetch, only to check.
+        if let total = remote.sizeInBytes, alreadyHere >= total, total > 0 {
+            try await journal.transition(to: .transferring, reason: "already fully fetched")
+            try await journal.transition(to: .finalising, reason: "nothing left to fetch")
+            return try await finishADownload(
+                staging, remote: remote, job: job, journal: journal, precondition: precondition)
+        }
+
+        // The reason is carried on the next real change of state rather than
+        // recorded as a change from validating to validating, which is not a
+        // change at all and which the record rightly refuses.
+        try await journal.transition(
+            to: .transferring,
+            reason: startedAgainBecause
+                ?? (alreadyHere > 0 ? "carrying on from byte \(alreadyHere)" : "fetching \(item)"))
+
+        var range: ByteRange? = nil
+        if alreadyHere > 0, let total = remote.sizeInBytes {
+            if provider.manifest.supports(.ranges) {
+                range = ByteRange(lowerBound: alreadyHere, upperBound: total)
+            } else {
+                // Cannot ask for part of it, so it has to come again from the
+                // beginning. Wasteful, and correct — the alternative is a file
+                // with a hole in it.
+                try staging.discardBecauseItIsProvenUseless()
+                alreadyHere = 0
+                try await journal.recoveryTransition(
+                    to: .transferring,
+                    reason: "this service cannot send part of a file, so it starts again")
+            }
+        }
+
+        let askFor = range
+        let fetched: Int64
+        do {
+            fetched = try await journal.attempting("download \(item)") {
+                let stream = try await provider.download(item, range: askFor)
+                // A service may legitimately serve a different range from the
+                // one asked for. Writing those bytes onto the end regardless
+                // would put the wrong bytes in the right place, which no amount
+                // of later checking of the LENGTH would catch.
+                if let askFor, let served = stream.servedRange, served.lowerBound != askFor.lowerBound {
+                    throw ProviderError.integrityFailure(
+                        detail: "asked for the file from byte \(askFor.lowerBound) but was sent it "
+                            + "from byte \(served.lowerBound)")
+                }
+                return try await staging.append(stream.bytes)
+            }
+        } catch let failure as ProviderError where failure.requiresReconciliation {
+            // A download that stopped mid-flight is NOT ambiguous in the way an
+            // upload is: nothing at the far end changed. What we have is however
+            // much arrived, and the next attempt carries on from there.
+            try await journal.resolveOutstanding(
+                "download \(item)", as: .failed,
+                because: "the connection stopped part-way; nothing at the far end was changed")
+            try await journal.recoveryTransition(
+                to: .retryableFailure,
+                reason: "fetched \(try staging.bytesAlreadyHere()) bytes so far; will carry on")
+            return TransferOutcome(item: nil, finalState: .retryableFailure, setAsideBecause: nil)
+        } catch let failure as ProviderError {
+            try await journal.transition(to: .retryableFailure, reason: "\(failure)")
+            throw TransferFailure.providerRefused(failure)
+        }
+        _ = fetched
+
+        try await journal.transition(to: .finalising, reason: "everything has arrived")
+        return try await finishADownload(
+            staging, remote: remote, job: job, journal: journal, precondition: precondition)
+    }
+
+    /// Checks a finished download and records it as done.
+    private func finishADownload(
+        _ staging: StagingFile, remote: RemoteItem, job: TransferJob,
+        journal: JobJournal, precondition: TransferPrecondition
+    ) async throws -> TransferOutcome {
+        try await journal.transition(to: .verifying, reason: "checking what arrived")
+
+        let onDisk = try staging.bytesAlreadyHere()
+        if let expected = remote.sizeInBytes, onDisk != expected {
+            let why = "fetched \(onDisk) bytes but the file is \(expected)"
+            try await journal.transition(to: .retryableFailure, reason: why)
+            throw TransferFailure.whatArrivedIsNotWhatWasSent(why)
+        }
+
+        // THE CHECK THAT MAKES RESUMING SAFE AT ALL.
+        //
+        // Carrying on from a length is an optimisation and it has a gap: an
+        // operating system can record a file as longer before the bytes have
+        // actually reached the disk, so a crash in that gap leaves a file
+        // claiming a length it cannot honour. Nothing about the lengths would
+        // catch that. Comparing the whole file against a fingerprint does.
+        var achieved: VerificationLevel = onDisk == remote.sizeInBytes ? .basic : .automatic
+        if let expected = remote.remoteChecksum ?? precondition.sourceChecksum {
+            let actual = try staging.fingerprint()
+            guard actual == expected else {
+                let why = "what was fetched does not match the fingerprint of the file at the "
+                    + "far end. It may have been damaged on the way, or a part-finished copy "
+                    + "may have had a hole in it."
+                try await journal.transition(to: .retryableFailure, reason: why)
+                throw TransferFailure.whatArrivedIsNotWhatWasSent(why)
+            }
+            achieved = .strong
+        } else if remote.contentGeneration != nil {
+            achieved = .standard
+        }
+
+        guard job.isVerificationSufficient(achieved) else {
+            let why = "asked for \(job.requestedVerification.rawValue) checking but only "
+                + "\(achieved.rawValue) was possible"
+            try await journal.transition(to: .retryableFailure, reason: why)
+            throw TransferFailure.notCheckedWellEnough(
+                asked: job.requestedVerification, achieved: achieved)
+        }
+
+        try await journal.transition(to: .committing, reason: "recording it as fetched")
+        try await journal.transition(to: .committed, reason: "finished")
+        return TransferOutcome(item: remote, finalState: .committed, setAsideBecause: nil)
+    }
+
     /// Picks up a job that was interrupted, having first asked the destination
     /// what it actually holds.
     ///
