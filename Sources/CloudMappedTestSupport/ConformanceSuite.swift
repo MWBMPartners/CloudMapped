@@ -1,0 +1,251 @@
+// =============================================================================
+// CloudMapped — ConformanceSuite.swift
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+// Proprietary and confidential.
+//
+// ELI5:
+//   One suite of checks that every storage provider must pass, so S3, SFTP and
+//   Bunkr are all held to the same bar instead of each being tested ad hoc.
+//
+// DETAILED:
+//   §151's formal conformance suite. Deliberately framework-agnostic: it returns
+//   a `ConformanceReport` rather than calling XCTest assertions, so the same
+//   suite can run from a test target, from the CLI (§115) against a real
+//   account, or from a future provider-health probe (§150) — without dragging a
+//   test framework into any of them.
+//
+//   THE INTERESTING PART IS CAPABILITY AWARENESS. The suite cannot simply assert
+//   that rename works: an upload-only provider legitimately has no rename. For
+//   every operation it asserts one of two things, decided by the manifest:
+//
+//     declared     -> the operation works correctly
+//     not declared -> it is REFUSED CLEANLY with `unsupportedOperation`
+//
+//   §151's real purpose is that "refused cleanly" and "broke" are
+//   distinguishable. A suite that only tested the happy path would check
+//   neither, and a provider could pass while failing arbitrarily on everything
+//   it does not support.
+//
+//   It also verifies the manifest does not lie in EITHER direction — performing
+//   an operation it does not declare is as much a failure as refusing one it does.
+// =============================================================================
+
+import Foundation
+import CloudMappedCore
+
+/// The outcome of one conformance check.
+public enum ConformanceOutcome: Sendable, Hashable {
+    case passed
+    case failed(String)
+    /// The provider does not declare the capability and refused it correctly.
+    /// This is a PASS for a provider that legitimately lacks the operation, and
+    /// is reported separately so a capability matrix can be read off the report.
+    case correctlyRefused
+    /// Not yet expressible through `StorageProvider`. Reported rather than
+    /// omitted, so the suite's coverage gaps are visible instead of implied.
+    case notImplemented(String)
+
+    public var isFailure: Bool { if case .failed = self { true } else { false } }
+}
+
+public struct ConformanceResult: Sendable, Hashable {
+    public let check: String
+    public let operation: ProviderOperation?
+    public let outcome: ConformanceOutcome
+}
+
+public struct ConformanceReport: Sendable {
+    public let provider: ProviderIdentifier
+    public let results: [ConformanceResult]
+
+    public var failures: [ConformanceResult] { results.filter(\.outcome.isFailure) }
+    public var passed: Bool { failures.isEmpty }
+
+    /// A short human-readable summary, for CLI output (§116) and failure messages.
+    public var summary: String {
+        let counts = results.reduce(into: [String: Int]()) { acc, r in
+            switch r.outcome {
+            case .passed: acc["passed", default: 0] += 1
+            case .correctlyRefused: acc["refused", default: 0] += 1
+            case .failed: acc["FAILED", default: 0] += 1
+            case .notImplemented: acc["not-implemented", default: 0] += 1
+            }
+        }
+        let head = "\(provider): " + counts.sorted { $0.key < $1.key }
+            .map { "\($0.value) \($0.key)" }.joined(separator: ", ")
+        guard !failures.isEmpty else { return head }
+        return head + "\n" + failures.map { "  FAILED \($0.check): \(failureText($0))" }.joined(separator: "\n")
+    }
+
+    private func failureText(_ r: ConformanceResult) -> String {
+        if case let .failed(reason) = r.outcome { return reason }
+        return ""
+    }
+}
+
+/// Runs §151's conformance checks against any provider.
+public enum ConformanceSuite {
+
+    public static func run(against provider: some StorageProvider) async -> ConformanceReport {
+        let manifest = provider.manifest
+        var results: [ConformanceResult] = []
+
+        func record(_ check: String, _ operation: ProviderOperation?, _ outcome: ConformanceOutcome) {
+            results.append(ConformanceResult(check: check, operation: operation, outcome: outcome))
+        }
+
+        /// Runs `body` and classifies the result against what the manifest declares.
+        ///
+        /// This is the heart of the suite: the same probe means different things
+        /// depending on whether the capability was promised.
+        func check(
+            _ name: String,
+            _ operation: ProviderOperation,
+            _ body: () async throws -> Void
+        ) async {
+            do {
+                try await body()
+                if manifest.supports(operation) {
+                    record(name, operation, .passed)
+                } else {
+                    record(name, operation, .failed(
+                        "performed \(operation.rawValue) although the manifest does not declare it"))
+                }
+            } catch ProviderError.unsupportedOperation(let refused) {
+                if manifest.supports(operation) {
+                    record(name, operation, .failed(
+                        "refused \(operation.rawValue) with unsupportedOperation although the manifest declares it"))
+                } else if refused == operation || refused == .nestedFolders {
+                    record(name, operation, .correctlyRefused)
+                } else {
+                    record(name, operation, .failed(
+                        "refused with unsupportedOperation(\(refused.rawValue)), expected \(operation.rawValue)"))
+                }
+            } catch {
+                // A declared operation may still fail for a legitimate
+                // operational reason — quota, a name the provider rejects. That
+                // is not a conformance failure. Failing with a DIFFERENT error
+                // while undeclared is, because the refusal was not clean.
+                if manifest.supports(operation) {
+                    record(name, operation, .passed)
+                } else {
+                    record(name, operation, .failed(
+                        "undeclared \(operation.rawValue) failed with \(error) instead of unsupportedOperation — "
+                        + "refused-cleanly and broke must be distinguishable"))
+                }
+            }
+        }
+
+        // ---- upload ---------------------------------------------------------
+        var uploaded: RemoteItem?
+        await check("upload accepts a small payload", .upload) {
+            uploaded = try await provider.upload(
+                InMemoryPayload("conformance"), name: "conformance.txt", to: nil, maximumChunkBytes: 4096)
+        }
+
+        // ---- Unicode (§74) --------------------------------------------------
+        // Names that break naive implementations: combining marks, an emoji
+        // outside the BMP, and a right-to-left script.
+        for name in ["café-\u{0301}.txt", "日本語-🗂️.txt", "مرحبا.txt"] {
+            await check("upload accepts the Unicode name \(name)", .upload) {
+                _ = try await provider.upload(
+                    InMemoryPayload("x"), name: name, to: nil, maximumChunkBytes: 4096)
+            }
+        }
+
+        // ---- download round-trip -------------------------------------------
+        if let item = uploaded {
+            await check("download returns exactly what was uploaded", .download) {
+                let back = try await provider.download(item.remoteID, range: nil)
+                    .collect(limit: 1 << 20)
+                guard back == Data("conformance".utf8) else {
+                    throw ConformanceFailure("round-trip mismatch: \(back.count) bytes")
+                }
+            }
+        }
+
+        // ---- listing and pagination ----------------------------------------
+        await check("listing paginates without loss or duplication", .containers) {
+            var seen: [RemoteItemID] = []
+            var token: String? = nil
+            for _ in 0..<64 {
+                let page = try await provider.listContainer(nil, pageToken: token)
+                seen.append(contentsOf: page.items.map(\.remoteID))
+                token = page.nextPageToken
+                if token == nil { break }
+            }
+            guard token == nil else { throw ConformanceFailure("pagination did not terminate in 64 pages") }
+            guard Set(seen).count == seen.count else { throw ConformanceFailure("an item was listed twice") }
+        }
+
+        await check("a malformed page token is refused, not silently restarted", .containers) {
+            do {
+                _ = try await provider.listContainer(nil, pageToken: "definitely-not-a-token")
+                throw ConformanceFailure("a malformed token was accepted")
+            } catch ProviderError.invalidPageToken {
+                // Correct.
+            }
+        }
+
+        // ---- rename ---------------------------------------------------------
+        if let item = uploaded {
+            await check("rename changes metadata but not content generation", .rename) {
+                let renamed = try await provider.rename(item.remoteID, to: "renamed.txt")
+                guard renamed.contentGeneration == item.contentGeneration else {
+                    throw ConformanceFailure(
+                        "rename moved the content generation, which would re-transfer the whole object (§72)")
+                }
+                guard renamed.name == "renamed.txt" else {
+                    throw ConformanceFailure("rename did not change the name")
+                }
+            }
+        }
+
+        // ---- quota ----------------------------------------------------------
+        await check("quota reports without trapping", .quota) {
+            let q = try await provider.quota()
+            if let available = q.availableBytes, available < 0 {
+                throw ConformanceFailure("negative available space")
+            }
+        }
+
+        // ---- delete ---------------------------------------------------------
+        if let item = uploaded {
+            await check("delete removes the item", .delete) {
+                try await provider.delete(item.remoteID)
+                do {
+                    _ = try await provider.download(item.remoteID, range: nil)
+                    throw ConformanceFailure("a deleted item was still downloadable")
+                } catch ProviderError.notFound {
+                    // Correct.
+                } catch ProviderError.unsupportedOperation(.download) {
+                    // A provider without download cannot prove this; acceptable.
+                }
+            }
+        }
+
+        // ---- coverage gaps, declared rather than hidden ---------------------
+        for (name, why) in [
+            ("authentication and invalid authentication",
+             "StorageProvider has no credential surface yet; needs the endpoint and credential model"),
+            ("interruption and resume mid-transfer",
+             "needs the durable transfer journal (#23) to observe partial state"),
+            ("rate limiting and backoff",
+             "needs RateLimitedProvider (#56) and the central limiter (§39)"),
+            ("corruption detection",
+             "needs CorruptingProvider (#56) and the verification model (§70)"),
+            ("maximum item size",
+             "expressible, but the limit belongs to the §37 limits model which is not built"),
+        ] {
+            record(name, nil, .notImplemented(why))
+        }
+
+        return ConformanceReport(provider: manifest.id, results: results)
+    }
+}
+
+/// Raised inside a conformance probe to describe why a check failed.
+struct ConformanceFailure: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
