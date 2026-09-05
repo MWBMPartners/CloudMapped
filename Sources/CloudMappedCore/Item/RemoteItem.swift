@@ -31,6 +31,30 @@ public struct RemoteItemID: Sendable, Hashable, RawRepresentable, CustomStringCo
     public init(rawValue: String) { self.rawValue = rawValue }
     public init(_ rawValue: String) { self.rawValue = rawValue }
     public var description: String { rawValue }
+
+    // TWO IDENTIFIERS ARE THE SAME ONLY IF THEIR BYTES ARE THE SAME.
+    //
+    // Swift normally treats two pieces of text as equal when they MEAN the same
+    // thing, even if they are written differently. The commonest example is an
+    // accented letter: "é" can be one character, or an "e" followed by an
+    // invisible accent mark. Swift says those are equal. They are not the same
+    // bytes, and a storage service comparing bytes says they are two different
+    // files.
+    //
+    // Left alone, that meant two genuinely different files sharing one entry in
+    // any list or lookup keyed by identifier — so one of them would be lost, and
+    // an instruction meant for one could be carried out on the other. Cross-
+    // review R-007 (finding 1).
+    //
+    // An identifier from a provider is a string of bytes we never interpret, so
+    // comparing it as bytes is also the only honest reading of what it is.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue.utf8.elementsEqual(rhs.rawValue.utf8)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        for byte in rawValue.utf8 { hasher.combine(byte) }
+    }
 }
 
 extension RemoteItemID: ExpressibleByStringLiteral {

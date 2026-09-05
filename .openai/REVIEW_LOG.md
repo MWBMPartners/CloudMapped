@@ -412,6 +412,59 @@ real S3 bucket.**
 
 ---
 
+## R-007 — The persistence layer and the byte streams
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | `CloudMappedSchema`, `RemoteItemStore`, `SQLiteBinding`, `SQLiteStore`, `S3Identity`, Core's `Payload`, and the store's tests |
+| **Findings** | 9 — 5 high severity, 3 medium, 1 hollow test |
+| **Disposition** | **All 9 accepted and fixed.** Nothing rejected. |
+| **Evidence** | 313 tests, 0 failures |
+
+The reviewer **ran the schema against a real in-memory database** rather than
+reading it, and two of the findings come with the output that proves them:
+
+```text
+rename deletion: FOREIGN KEY constraint failed
+missing-source rename, offered identity I in B: [('I', 'A', 'b')]
+integrity: [('ok',)]
+```
+
+The second line is the alarming one. It is one account's file record being moved
+by an operation carried out on behalf of a different account — and SQLite
+reports the database as perfectly healthy afterwards.
+
+### The five that could have corrupted identity or broken a core operation
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 1 | The in-memory identity cache compared names the way Swift does, which treats two spellings of the same accented letter as equal. A storage service compares bytes and says they are two different files. So two genuinely different files shared one entry, and an instruction meant for one could be carried out on the other | identifiers compare byte for byte, and the cache is keyed by identifier rather than by text. An identifier from a provider is a string of bytes we never interpret, so comparing it as bytes is also the only honest reading of what it is |
+| 2 | Text was handed to the database without saying how long it was, so it was cut short at the first zero byte — and read back the same way. A shortened name is a DIFFERENT name, which could match a file already there and quietly take over its record | the length is given on the way in and used on the way out |
+| 3 | Renaming something that had never been recorded accepted whatever identity the caller offered, without checking who owned it. Offering another account's identity moved that account's file record — while returning a result claiming to be this account's. The destination was never checked against what the caller described either | the identity is settled against both the account and the name, and a description that names a different place or account is refused outright |
+| 4 | A rename removed the old record and inserted a replacement. The rule protecting a file from deletion while a transfer refers to it then refused the removal — so renaming a file that was being transferred failed outright. Changing where a file is was never a deletion | the record is updated in place, and a test renames a file with a live transfer pointing at it |
+| 5 | Two identity maps could share one lasting record. One renamed a file; the other went on handing out the old answer from its own cache, so a file created at the freed name inherited the moved file's identity | with somewhere lasting to look, nothing is cached at all. A local database file is cheap to ask, and a stale answer here costs a user their file's history |
+
+### The three that were wrong rather than dangerous, and the hollow test
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 6 | The new demand-driven byte reader counted from zero. A block of memory can be a *window* onto a larger one — what you get from dropping the first few bytes of something else — and such a window keeps the original numbering. Counting from zero asked for bytes outside the window, which does not return an error: it stops the whole application | counted from where the data actually starts, with a test that builds exactly such a window |
+| 7 | Nothing checked for cancellation, so a cancelled transfer reading from memory would consume the whole payload and report success — recorded as finished after being told to stop | checked on every piece |
+| 8 | Working out which migration steps were needed happened outside the lock that protects running them. Two callers could both read "version 0" and both decide step 1 was needed | the lock is held across both. **Verified by removing it again**: the step ran five times and four callers failed with "table already exists" |
+| 9 | The test named "the wrong number of values is refused" supplied two values for four placeholders — which the database refuses anyway because those columns cannot be empty. It passed whether the count was checked or not | it uses a plain `SELECT`, checks the message says what was actually wrong, and also checks the right number still works |
+
+### What this review did that the others did not
+
+It **executed** the schema. Findings 3 and 4 were not arguments about what the
+code might do; they were output from a database doing it. That is worth
+repeating for future reviews: a schema can be run in a few lines of Python
+against SQLite's in-memory mode, and two of the nastiest defects found so far
+fell straight out of doing so.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -421,4 +474,4 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 |---|---|---|
 | R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
 | R-005 | CI and security workflows | complete |
-| R-007 | The §155 entity tables and parameterised SQLite access | pending |
+| R-008 | The transfer engine, once it exists | pending |

@@ -259,10 +259,140 @@ final class RemoteItemStoreTests: XCTestCase {
 
     /// Giving the wrong number of values must be refused, not quietly accepted
     /// with one of them ignored — the row written would not be the row intended.
+    ///
+    /// The statement is a plain `SELECT` on purpose, and the message is checked
+    /// rather than merely "something threw". An earlier version used an INSERT
+    /// with values missing, which the database refused anyway because those
+    /// columns cannot be empty — so the test passed whether the count was
+    /// checked or not. Cross-review R-007 (finding 9).
     func testTheWrongNumberOfValuesIsRefused() throws {
         let store = try openStore()
-        XCTAssertThrowsError(try store.run(
-            "INSERT INTO provider_connections (id, provider, label, created_at) VALUES (?, ?, ?, ?);",
-            [.text("x"), .text("s3")]))
+        XCTAssertThrowsError(try store.run("SELECT ?, ?, ?;", [.text("only one")])) { error in
+            let explanation = "\(error)"
+            XCTAssertTrue(explanation.contains("takes 3 value(s) but 1 were given"),
+                          "the refusal did not say what was actually wrong: \(explanation)")
+        }
+        // And the right number still works, so the check is not simply refusing
+        // everything.
+        XCTAssertNoThrow(try store.run("SELECT ?, ?, ?;",
+                                       [.text("a"), .text("b"), .text("c")]))
+    }
+
+    // MARK: - R-007
+
+    /// A rename must work on a file something else refers to.
+    ///
+    /// This was broken outright: the rename removed the old record and put back
+    /// a new one, and the rule protecting a file from being deleted while a
+    /// transfer refers to it refused the removal. So renaming a file that was
+    /// being transferred failed. Changing where a file is was never a deletion.
+    func testAFileCanBeRenamedWhileATransferRefersToIt() async throws {
+        let store = try openStore()
+        let items = RemoteItemStore(store: store)
+        try await items.rememberConnection(id: account, provider: "s3", label: "Test bucket")
+        let original = try await items.remember(file("busy.txt", identity: UUID()))
+
+        try store.run("""
+            INSERT INTO transfers (job, connection, item, state, journal_path, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+            """, [.text(UUID().uuidString), .text(account.uuidString), .text(original.id.uuidString),
+                  .text("running"), .text("/tmp/journal"), .integer(0), .integer(0)])
+
+        let moved = try await items.rename(
+            connection: account, from: "busy.txt", to: "renamed.txt"
+        ) { [account] previous in
+            RemoteItem(id: previous?.id ?? UUID(), provider: "s3", connection: account,
+                       remoteID: "renamed.txt", kind: .file, name: "renamed.txt",
+                       contentGeneration: previous?.contentGeneration,
+                       metadataGeneration: Generation("m-renamed"))
+        }
+        XCTAssertEqual(moved.id, original.id)
+        XCTAssertEqual(moved.remoteID, "renamed.txt")
+
+        // The transfer still points at the same file, which is the whole point.
+        let stillLinked = try store.query(
+            "SELECT item FROM transfers;") { $0.text(0) }.compactMap { $0 }
+        XCTAssertEqual(stillLinked, [original.id.uuidString])
+    }
+
+    /// Describing a rename into the wrong account must be refused. Carrying it
+    /// out would move another user's file record.
+    func testARenameThatDescribesADifferentAccountIsRefused() async throws {
+        let items = try await makeStore()
+        let other = UUID()
+        try await items.rememberConnection(id: other, provider: "s3", label: "Another bucket")
+        _ = try await items.remember(file("mine.txt", identity: UUID()))
+
+        do {
+            _ = try await items.rename(connection: account, from: "mine.txt", to: "moved.txt") { _ in
+                RemoteItem(id: UUID(), provider: "s3", connection: other,
+                           remoteID: "moved.txt", kind: .file, name: "moved.txt")
+            }
+            XCTFail("a rename described against another account was accepted")
+        } catch {}
+
+        let untouched = try await items.item(connection: account, remoteID: "mine.txt")
+        XCTAssertNotNil(untouched, "the original record was disturbed")
+    }
+
+    /// Renaming something that was never recorded must not be able to take over
+    /// an existing file's identity — least of all one in another account.
+    func testARenameOfSomethingUnknownCannotStealAnExistingIdentity() async throws {
+        let items = try await makeStore()
+        let other = UUID()
+        try await items.rememberConnection(id: other, provider: "s3", label: "Another bucket")
+        let theirs = try await items.remember(RemoteItem(
+            id: UUID(), provider: "s3", connection: other, remoteID: "theirs.txt",
+            kind: .file, name: "theirs.txt"))
+
+        let mine = try await items.rename(
+            connection: account, from: "never-seen.txt", to: "mine.txt"
+        ) { [account] _ in
+            // Deliberately offering somebody else's identity.
+            RemoteItem(id: theirs.id, provider: "s3", connection: account,
+                       remoteID: "mine.txt", kind: .file, name: "mine.txt")
+        }
+
+        XCTAssertNotEqual(mine.id, theirs.id, "one account's file took over another's identity")
+        let stillTheirs = try await items.item(connection: other, remoteID: "theirs.txt")
+        XCTAssertEqual(stillTheirs?.id, theirs.id)
+        XCTAssertEqual(stillTheirs?.remoteID, "theirs.txt", "their record was moved")
+    }
+
+    /// Two spellings of the same accented letter are equal as far as Swift is
+    /// concerned, and are two different files as far as a storage service is
+    /// concerned. The storage service is right: they are different bytes.
+    func testTwoSpellingsOfTheSameAccentAreTwoDifferentFiles() async throws {
+        let items = try await makeStore()
+        let precomposed = "caf\u{00E9}.txt"      // é as one character
+        let decomposed  = "cafe\u{0301}.txt"     // e followed by an accent mark
+        XCTAssertEqual(precomposed, decomposed, "Swift considers these equal, which is the trap")
+        XCTAssertNotEqual(Array(precomposed.utf8), Array(decomposed.utf8))
+
+        let first = try await items.remember(file(precomposed, identity: UUID()))
+        let second = try await items.remember(file(decomposed, identity: UUID()))
+        XCTAssertNotEqual(first.id, second.id, "two different files were merged into one")
+
+        let stored = try await items.count(in: account)
+        XCTAssertEqual(stored, 2)
+        XCTAssertNotEqual(RemoteItemID(precomposed), RemoteItemID(decomposed))
+        XCTAssertEqual(Set([RemoteItemID(precomposed), RemoteItemID(decomposed)]).count, 2)
+    }
+
+    /// A name with a zero byte in it must be stored as it is, not cut short.
+    /// A shortened name is a DIFFERENT name, and could match a file already
+    /// there and quietly take over its record.
+    func testANameWithAZeroByteIsNotCutShort() async throws {
+        let items = try await makeStore()
+        _ = try await items.remember(file("report", identity: UUID()))
+        let sneaky = "report\u{0000}backup"
+        let second = try await items.remember(file(sneaky, identity: UUID()))
+
+        let stored = try await items.count(in: account)
+        XCTAssertEqual(stored, 2, "the longer name was cut short and took over the other record")
+        let found = try await items.item(connection: account, remoteID: RemoteItemID(sneaky))
+        XCTAssertEqual(found?.id, second.id)
+        XCTAssertEqual(found?.remoteID.rawValue, sneaky)
     }
 }
+

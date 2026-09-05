@@ -15,7 +15,7 @@ This README is the entry point to the CloudMapped repository. It states what Clo
 | Product code | None. Not started, deliberately — §232 requires the documentation baseline first and §259 puts deep provider work last. |
 | Documentation baseline | The §188 / §232 set is written, together with thirteen ADRs in [`docs/adr/`](docs/adr/). |
 | CI | A `governance` workflow enforces that the preserved brief (§185) cannot be edited, and that every GitHub Action is pinned to a full commit SHA. No build or test workflow yet — there is nothing to build. |
-| Branch protection | `main` and `release-candidate` are protected server-side; `alpha` and `beta` are deliberately writable (ADR-0003). |
+| Branch protection | `main` and `release-candidate` are protected server-side; `alpha` and `beta` are deliberately writable (ADR-0003). |§
 | Project tracking | 13 milestones mapping §233–§245, and issues across all of them — including one per open decision gate. |
 | Releases, tags, builds | None. Nothing has been compiled, signed, notarised or published. |
 | Installable software | None. There is nothing to download and no install procedure to follow. |

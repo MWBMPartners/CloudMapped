@@ -231,7 +231,21 @@ public final class SQLiteStore: @unchecked Sendable {
             let status: Int32
             switch value {
             case let .text(text):
-                status = sqlite3_bind_text(statement, position, text, -1, SQLITE_TRANSIENT)
+                // The LENGTH IS GIVEN, rather than letting SQLite work it out.
+                //
+                // Left to itself, SQLite stops at the first zero byte. So a name
+                // containing one would be stored truncated — and a truncated
+                // name is a DIFFERENT name, which could then match an existing
+                // file and quietly take over its record. These values arrive
+                // from remote servers, which §160 says to treat as untrusted.
+                // Cross-review R-007 (finding 2).
+                let bytes = Array(text.utf8)
+                status = bytes.withUnsafeBufferPointer { buffer in
+                    sqlite3_bind_text(
+                        statement, position,
+                        buffer.baseAddress.map { UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self) },
+                        Int32(bytes.count), SQLITE_TRANSIENT)
+                }
             case let .integer(number):
                 status = sqlite3_bind_int64(statement, position, number)
             case let .blob(data):
@@ -297,6 +311,15 @@ public final class SQLiteStore: @unchecked Sendable {
         destructiveStepsApproved: Bool = false,
         apply: (Migration, SQLiteStore) throws -> Void
     ) throws -> [Migration] {
+        // HELD FOR THE WHOLE THING, planning included.
+        //
+        // Working out which steps are needed and then running them are two
+        // separate acts. Without this, two callers could both read "version 0",
+        // both decide step 1 was needed, and the second would then try to create
+        // tables the first had already made. The lock is recursive, so the
+        // transactions below can still take it. Cross-review R-007 (finding 8).
+        lock.lock(); defer { lock.unlock() }
+
         // Integrity BEFORE anything is written. Migrating a corrupt database
         // turns one problem into two.
         let problems = try integrityProblems()

@@ -5,7 +5,9 @@
 **Goal:** Foundation stage (§233) — governance, documentation, ADRs, CI and
 GitHub state, before any product code. §259 puts deep provider work last.
 
-**Status:** **Foundation complete** (22 issues closed). Phase 1 begun. CI green.
+**Status:** Foundation complete (22 issues closed). Phase 1 under way: S3 is a
+working provider that passes the shared conformance suite, and the database now
+keeps file identities between runs. 300 tests, CI green.
 
 ## Done
 
@@ -32,16 +34,24 @@ GitHub state, before any product code. §259 puts deep provider work last.
 - **App** — `project.yml` generates and builds unsigned in CI; `minos 15.0`
   verified in the binary. No App Group (OG-6) and no Team ID (OG-7), by design.
 - **D-009** — S3 and SFTP ship before Bunkr; roadmap restructured to match.
+- **#54 S3 is done** — a complete provider passing §151's conformance suite
+  (11 demonstrated, 1 correctly refused, 0 failures), plus a pretend S3 that
+  speaks the real protocol so the whole thing runs offline on every commit.
+  Reviewed as R-006: fifteen defects found, all fixed. **Never run against a
+  real bucket.**
+- **§155, first three tables** — accounts, files and folders, and a register of
+  transfers. File identities now survive the app closing, which is what stops a
+  rename looking like a delete plus a fresh upload.
 
 ## NEXT
 
-1. **#54 S3 transport** — URLSession layer, multipart execution, streaming
-   download with ranges, then the §151 conformance run. Signing, request
-   building, error mapping and multipart planning are done and tested offline.
-2. **#55 SFTP** — decide native Swift versus `scp` first; D-007 confines
+1. **#55 SFTP** — decide native Swift versus `scp` first; D-007 confines
    subprocesses to the Transfer Service, so native is strongly preferred.
-3. §155 entity tables on the SQLite store; wire the journal store to it.
-4. Act on Codex review R-005 of the S3 and persistence code.
+2. Act on cross-model review R-007 of the persistence layer (queued).
+3. The transfer engine: wire the journal, the register of transfers and the S3
+   provider together so an interrupted upload can actually be resumed.
+4. Requesting checksums on multi-part uploads, so a large file gets the same
+   end-to-end verification a small one now has.
 
 **Needs one manual action from the owner:** create any page once at
 <https://github.com/MWBMPartners/CloudMapped/wiki>, then

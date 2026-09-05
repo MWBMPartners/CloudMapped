@@ -157,14 +157,23 @@ CI monitoring stay an explicit step.
 **What exists today** (keep this honest — it changes, and a stale answer here
 misleads the next session):
 
-- The platform library builds and its tests pass: the capability model, the
-  transfer journal and its crash recovery, the type vocabulary, preflight
-  checks, receipts, a SQLite store, and a deterministic fake provider plus the
-  awkward ones used for testing.
-- The S3 work so far is signing, request building, error classification and
-  multipart planning. **Nothing has ever talked to a real S3 bucket.**
+- The platform library builds and its tests pass — 300 of them: the capability
+  model, the transfer journal and its crash recovery, the type vocabulary,
+  preflight checks, receipts, a SQLite store, and a deterministic fake provider
+  plus the awkward ones used for testing.
+- **S3 is a complete provider and passes §151's shared conformance suite**
+  (11 demonstrated, 1 correctly refused, 0 failures): listing with pagination,
+  upload in one piece or many, streaming download with ranges, rename by
+  copy-then-delete, delete, folders. It has been through cross-model review
+  R-006, which found fifteen real defects, all fixed.
+  **It has still never talked to a real S3 bucket.** It is exercised against a
+  pretend one that speaks the same protocol and is at least as strict.
+- The database now keeps identities between runs: three of §155's seventeen
+  entities — accounts, files and folders, and a register of transfers. Values
+  are never glued into SQL text.
 - The desktop application is a window that says the product is not built yet.
   There is no Finder integration, no sync, no transfers.
+- SFTP is not started. Bunkr is blocked on OG-5.
 - Nothing has been signed, notarised or released.
 
 Never imply a feature works when it has not been run against a real service.

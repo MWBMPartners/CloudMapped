@@ -109,24 +109,36 @@ public actor RemoteItemStore {
     public func remember(_ observed: RemoteItem, at moment: Date = Date()) throws -> RemoteItem {
         try store.inTransaction {
             let existing = try self.item(connection: observed.connection, remoteID: observed.remoteID)
-            var identity = existing?.id ?? observed.id
-
-            if existing == nil, let owner = try self.location(of: identity),
-               owner != (observed.connection, observed.remoteID.rawValue) {
-                identity = UUID()
+            let settled: RemoteItem
+            if let existing {
+                settled = observed.withIdentity(existing.id)
+            } else {
+                settled = try self.settleIdentity(for: observed)
             }
-
-            let settled = observed.withIdentity(identity)
             try self.write(settled, at: moment)
             return settled
         }
     }
 
-    /// Moves a record to a new location, keeping its identity.
+    /// Gives a record an identity nothing else is using.
     ///
-    /// This is the operation the whole type exists for. `describe` builds the
-    /// new record from the old one, so the caller decides what changed — for a
-    /// rename that is the name, the location and the metadata marker.
+    /// If the identity being offered already belongs to a different file — a
+    /// different account, or a different name in the same account — a fresh one
+    /// is made. Two live files must never claim to be one, and the caller cannot
+    /// know: it derives an identity from the name, and a name freed by a rename
+    /// derives the same one all over again.
+    ///
+    /// The account is checked as well as the name. Without that, offering an
+    /// identity that belonged to ANOTHER ACCOUNT'S file quietly moved that
+    /// file's record to this name — one user's file record overwritten by
+    /// another's, which §42 forbids outright. Cross-review R-007 reproduced it
+    /// against a real database.
+    private func settleIdentity(for observed: RemoteItem) throws -> RemoteItem {
+        guard let owner = try location(of: observed.id) else { return observed }
+        if owner == (observed.connection, observed.remoteID.rawValue) { return observed }
+        return observed.withIdentity(UUID())
+    }
+
     @discardableResult
     public func rename(
         connection: UUID, from oldRemoteID: RemoteItemID, to newRemoteID: RemoteItemID,
@@ -138,14 +150,67 @@ public actor RemoteItemStore {
             var moved = describe(previous)
             if let previous { moved = moved.withIdentity(previous.id) }
 
-            // The old row goes first. Leaving it would break the one-identity-
-            // per-location rule the moment the new row is written, and the
-            // database would refuse the write with a message about an index
-            // rather than about a rename.
-            try self.store.run("DELETE FROM remote_items WHERE connection = ? AND remote_id = ?;",
-                               [.text(connection.uuidString), .text(oldRemoteID.rawValue)])
-            try self.write(moved, at: moment)
-            return moved
+            // The caller describes the new record, so the caller can describe
+            // the WRONG one — a different name, or worse, a different account.
+            // Writing that would move somebody else's file record, which §42
+            // forbids outright. It is a programming mistake rather than
+            // something a user can cause, so it is refused loudly rather than
+            // quietly corrected. Cross-review R-007 (finding 3).
+            guard moved.remoteID == newRemoteID, moved.connection == connection else {
+                throw SQLiteStore.StoreError.sql(
+                    "a rename to \(newRemoteID) described a record at "
+                    + "\(moved.remoteID) in account \(moved.connection) instead")
+            }
+
+            // MOVED, not removed and recreated.
+            //
+            // An earlier version deleted the old row and inserted a new one with
+            // the same identity. That broke the moment anything else pointed at
+            // the file: a transfer under way refers to it, and the rule that
+            // stops a file being deleted out from under a transfer refused the
+            // deletion — so renaming a file that was being transferred failed
+            // outright. Cross-review R-007 reproduced it against a real
+            // database. Changing where a file is was never a deletion anyway.
+            if previous != nil {
+                try self.store.run("""
+                    UPDATE remote_items SET
+                        remote_id           = ?,
+                        parent_remote_id    = ?,
+                        kind                = ?,
+                        name                = ?,
+                        size_bytes          = ?,
+                        content_generation  = ?,
+                        metadata_generation = ?,
+                        remote_checksum     = ?,
+                        last_seen_at        = ?
+                    WHERE identity = ? AND connection = ?;
+                    """, [
+                        .text(moved.remoteID.rawValue),
+                        .text(moved.parentRemoteID?.rawValue),
+                        .text(moved.kind.rawValue),
+                        .text(moved.name),
+                        .integer(moved.sizeInBytes),
+                        .text(moved.contentGeneration?.rawValue),
+                        .text(moved.metadataGeneration?.rawValue),
+                        .text(moved.remoteChecksum),
+                        .integer(Int64(moment.timeIntervalSince1970)),
+                        .text(moved.id.uuidString),
+                        .text(connection.uuidString),
+                    ])
+                guard self.store.lastChangeCount == 1 else {
+                    throw SQLiteStore.StoreError.sql(
+                        "renaming \(oldRemoteID) changed \(self.store.lastChangeCount) records "
+                        + "when it should have changed exactly one")
+                }
+                return moved
+            }
+
+            // Nothing was recorded at the old location, so this is really a
+            // first sighting at the new one and goes through the same identity
+            // settling as any other.
+            let settled = try self.settleIdentity(for: moved)
+            try self.write(settled, at: moment)
+            return settled
         }
     }
 
@@ -186,7 +251,8 @@ public actor RemoteItemStore {
                 content_generation  = excluded.content_generation,
                 metadata_generation = excluded.metadata_generation,
                 remote_checksum     = excluded.remote_checksum,
-                last_seen_at        = excluded.last_seen_at;
+                last_seen_at        = excluded.last_seen_at
+            WHERE remote_items.connection = excluded.connection;
             """, [
                 .text(item.id.uuidString),
                 .text(item.connection.uuidString),

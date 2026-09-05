@@ -229,4 +229,49 @@ final class SQLiteStoreTests: XCTestCase {
         }
         XCTAssertEqual(try store.scalarValue("SELECT count(*) FROM transfers;"), "1")
     }
+
+    /// Two callers bringing the same database up to date at once must not both
+    /// decide the same step is needed.
+    ///
+    /// Working out which steps are needed and running them are two separate
+    /// acts. Without holding the lock across both, both callers read "version
+    /// 0", both plan step 1, and the second fails trying to create a table the
+    /// first already made. Cross-review R-007 (finding 8).
+    func testTwoCallersMigratingAtOnceDoNotBothRunTheSameStep() throws {
+        let store = try SQLiteStore(url: directory.appendingPathComponent("race.sqlite"))
+        let applied = Applied()
+        let raceLedger = MigrationPlanner(migrations: [
+            Migration(id: 1, name: "make a table"),
+        ])
+
+        let group = DispatchGroup()
+        var failures: [Error] = []
+        let recordLock = NSLock()
+
+        for _ in 0..<8 {
+            DispatchQueue.global().async(group: group) {
+                do {
+                    try store.migrate(using: raceLedger) { step, db in
+                        applied.note(step.id)
+                        try db.execute("CREATE TABLE made_once (id INTEGER PRIMARY KEY);")
+                    }
+                } catch {
+                    recordLock.lock(); failures.append(error); recordLock.unlock()
+                }
+            }
+        }
+        group.wait()
+
+        XCTAssertEqual(failures.count, 0, "a caller failed: \(failures)")
+        XCTAssertEqual(applied.total, 1, "the step ran \(applied.total) times instead of once")
+        XCTAssertEqual(try store.schemaVersion, 1)
+    }
+
+    /// A small counter that several threads can add to safely.
+    private final class Applied: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [Int] = []
+        func note(_ id: Int) { lock.lock(); ids.append(id); lock.unlock() }
+        var total: Int { lock.lock(); defer { lock.unlock() }; return ids.count }
+    }
 }

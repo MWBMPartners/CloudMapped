@@ -131,8 +131,18 @@ public extension SQLiteStore {
         case SQLITE_INTEGER:
             return .integer(sqlite3_column_int64(statement, column))
         case SQLITE_TEXT:
-            guard let text = sqlite3_column_text(statement, column) else { return .null }
-            return .text(String(cString: text))
+            // Read by LENGTH, not up to the first zero byte.
+            //
+            // `String(cString:)` stops at a zero byte, so a stored name
+            // containing one would come back shortened — a different name from
+            // the one stored, silently. The writing side has the same care taken
+            // over it. Cross-review R-007 (finding 2).
+            let length = Int(sqlite3_column_bytes(statement, column))
+            guard length > 0, let text = sqlite3_column_text(statement, column) else {
+                return .text("")
+            }
+            let buffer = UnsafeBufferPointer(start: text, count: length)
+            return .text(String(decoding: buffer, as: UTF8.self))
         case SQLITE_BLOB:
             let length = Int(sqlite3_column_bytes(statement, column))
             guard length > 0, let pointer = sqlite3_column_blob(statement, column) else {

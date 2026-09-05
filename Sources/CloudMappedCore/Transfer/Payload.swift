@@ -97,7 +97,16 @@ public struct ByteChunks: AsyncSequence, Sendable {
 
     public struct AsyncIterator: AsyncIteratorProtocol {
         let read: @Sendable () async throws -> Data?
-        public mutating func next() async throws -> Data? { try await read() }
+
+        public mutating func next() async throws -> Data? {
+            // Checked here rather than left to each source, so cancelling a
+            // transfer actually stops it. Without this, a cancelled task reading
+            // from memory would happily consume the whole payload and report
+            // success — the transfer would be recorded as finished after being
+            // told to stop. Cross-review R-007 (finding 7).
+            try Task.checkCancellation()
+            return try await read()
+        }
     }
 
     public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(read: makeReader()) }
@@ -113,7 +122,16 @@ public struct ByteChunks: AsyncSequence, Sendable {
             lock.lock(); defer { lock.unlock() }
             guard offset < data.count else { return nil }
             let end = Swift.min(offset + maxBytes, data.count)
-            let piece = data.subdata(in: offset..<end)
+            // Counted from where the data actually starts, not from zero.
+            //
+            // A `Data` can be a window onto a larger block — the result of
+            // dropping the first few bytes of something else — and such a window
+            // keeps the original numbering. Asking for bytes 0 to 2 of a window
+            // that begins at byte 2 is out of bounds, and out of bounds here
+            // does not return an error: it stops the whole application.
+            // Cross-review R-007 (finding 6).
+            let base = data.startIndex
+            let piece = data.subdata(in: (base + offset)..<(base + end))
             offset = end
             return piece
         }
