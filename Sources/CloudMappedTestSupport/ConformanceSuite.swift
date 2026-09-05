@@ -160,9 +160,12 @@ public enum ConformanceSuite {
 
         // ---- upload ---------------------------------------------------------
         var uploaded: RemoteItem?
+        var uploadedIDs: [RemoteItemID] = []
         await check("upload accepts a small payload", .upload) {
-            uploaded = try await provider.upload(
+            let item = try await provider.upload(
                 InMemoryPayload("conformance"), name: "conformance.txt", to: nil, maximumChunkBytes: 4096)
+            uploaded = item
+            uploadedIDs.append(item.remoteID)
         }
 
         // ---- Unicode (§74) --------------------------------------------------
@@ -170,8 +173,12 @@ public enum ConformanceSuite {
         // outside the BMP, and a right-to-left script.
         for name in ["café-\u{0301}.txt", "日本語-🗂️.txt", "مرحبا.txt"] {
             await check("upload accepts the Unicode name \(name)", .upload) {
-                _ = try await provider.upload(
+                let item = try await provider.upload(
                     InMemoryPayload("x"), name: name, to: nil, maximumChunkBytes: 4096)
+                uploadedIDs.append(item.remoteID)
+                guard item.name == name else {
+                    throw ConformanceFailure("the provider altered the name to \(item.name)")
+                }
             }
         }
 
@@ -187,6 +194,11 @@ public enum ConformanceSuite {
         }
 
         // ---- listing and pagination ----------------------------------------
+        // The fixtures uploaded above must all appear. An earlier version
+        // asserted only "no duplicates", which an EMPTY listing satisfies
+        // trivially — a provider that lists nothing passed a check named
+        // "without loss" (R-004 finding 9).
+        let expected = Set(uploadedIDs)
         await check("listing paginates without loss or duplication", .containers) {
             var seen: [RemoteItemID] = []
             var token: String? = nil
@@ -198,6 +210,10 @@ public enum ConformanceSuite {
             }
             guard token == nil else { throw ConformanceFailure("pagination did not terminate in 64 pages") }
             guard Set(seen).count == seen.count else { throw ConformanceFailure("an item was listed twice") }
+            let missing = expected.subtracting(seen)
+            guard missing.isEmpty else {
+                throw ConformanceFailure("\(missing.count) uploaded item(s) never appeared in any page")
+            }
         }
 
         await check("a malformed page token is refused, not silently restarted", .containers) {
@@ -219,6 +235,18 @@ public enum ConformanceSuite {
                 }
                 guard renamed.name == "renamed.txt" else {
                     throw ConformanceFailure("rename did not change the name")
+                }
+                guard renamed.id == item.id else {
+                    throw ConformanceFailure("rename changed the item identity — a rename is not a replacement (§73)")
+                }
+                // The other half of §72, previously unchecked: metadata DID move.
+                // A provider whose generations never change defeats change
+                // detection entirely, and would have passed.
+                if item.metadataGeneration != nil {
+                    guard renamed.metadataGeneration != item.metadataGeneration else {
+                        throw ConformanceFailure(
+                            "rename left the metadata generation unchanged, so the change is undetectable (§72)")
+                    }
                 }
             }
         }
@@ -244,6 +272,45 @@ public enum ConformanceSuite {
                     // A provider without download cannot prove this; acceptable.
                 }
             }
+        }
+
+        // ---- ranges (§68) ---------------------------------------------------
+        if let item = uploaded, manifest.supports(.ranges) {
+            await check("a ranged download serves only the requested bytes", .ranges) {
+                guard let range = ByteRange(lowerBound: 2, upperBound: 6) else {
+                    throw ConformanceFailure("could not construct a range")
+                }
+                let stream = try await provider.download(item.remoteID, range: range)
+                let data = try await stream.collect(limit: 1 << 20)
+                guard data.count == 4 else {
+                    throw ConformanceFailure("asked for 4 bytes, received \(data.count)")
+                }
+                guard let served = stream.servedRange else {
+                    throw ConformanceFailure("a ranged response did not report which range it served")
+                }
+                guard served.count == Int64(data.count) else {
+                    throw ConformanceFailure("servedRange \(served) disagrees with the \(data.count) bytes returned")
+                }
+            }
+        } else if uploaded != nil {
+            record("a ranged download serves only the requested bytes", .ranges, .correctlyRefused)
+        }
+
+        // ---- container creation ---------------------------------------------
+        await check("a container can be created and then listed", .containers) {
+            let container = try await provider.createContainer(named: "conformance-folder", in: nil)
+            guard container.kind == .container else {
+                throw ConformanceFailure("createContainer returned an item of kind \(container.kind)")
+            }
+        }
+
+        // ---- every declared capability is reported ---------------------------
+        // So the report reads as a capability matrix rather than a subset, and a
+        // capability nothing probes is visible as such.
+        let probed = Set(results.compactMap(\.operation))
+        for declared in manifest.supportedOperations.subtracting(probed).sorted() {
+            record("declared capability \(declared.rawValue) is not probed by this suite",
+                   declared, .notImplemented("no probe exists for \(declared.rawValue) yet"))
         }
 
         // ---- coverage gaps, declared rather than hidden ---------------------

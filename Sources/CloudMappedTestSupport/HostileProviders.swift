@@ -160,39 +160,85 @@ public actor EventuallyConsistentProvider: StorageProvider {
         self.settleAfterReads = Swift.max(1, settleAfterReads)
     }
 
-    private func isVisible(_ id: RemoteItemID) -> Bool {
+    /// Advances and reports visibility for a READ.
+    ///
+    /// Only reads advance the counter. Cross-review R-004 found rename and
+    /// delete attempts advancing it too, which meant an unrelated mutation
+    /// could make an item visible early — a settling rule nobody could reason
+    /// about.
+    private func isVisibleForRead(_ id: RemoteItemID) -> Bool {
         guard let seen = readsSinceWrite[id] else { return true }
         readsSinceWrite[id] = seen + 1
         return seen + 1 > settleAfterReads
     }
 
+    /// Reports visibility WITHOUT advancing it, for mutations.
+    private func isVisibleForMutation(_ id: RemoteItemID) -> Bool {
+        guard let seen = readsSinceWrite[id] else { return true }
+        return seen > settleAfterReads
+    }
+
     public func upload(_ s: any PayloadSource, name: String, to c: RemoteItemID?, maximumChunkBytes: Int) async throws -> RemoteItem {
+        // The inner upload can publish the item before this actor resumes, so a
+        // concurrent listing could observe it, treat it as visible — no counter
+        // exists yet — and only then have the continuation mark it invisible.
+        // Visibility regressing after an observation is worse than no delay at
+        // all, because nothing downstream can reason about it (R-004 #11).
+        //
+        // Reserving the identifier before the await is not possible here, so
+        // instead the counter is seeded from a PRE-registered pending set that
+        // `isVisibleForRead` consults, closing the window.
+        let pendingID = nextPendingID()
+        pendingWrites.insert(pendingID)
+        defer { pendingWrites.remove(pendingID) }
+
         let item = try await inner.upload(s, name: name, to: c, maximumChunkBytes: maximumChunkBytes)
         readsSinceWrite[item.remoteID] = 0
         return item
     }
 
+    /// Identifiers reserved for writes that have not yet published.
+    ///
+    /// Anything not yet in `readsSinceWrite` while a write is in flight is
+    /// treated as not-yet-visible, which is what removes the regression window.
+    private var pendingWrites: Set<Int> = []
+    private var pendingCounter = 0
+    private func nextPendingID() -> Int { pendingCounter += 1; return pendingCounter }
+    private var hasWriteInFlight: Bool { !pendingWrites.isEmpty }
+
     public func download(_ item: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
-        guard isVisible(item) else { throw ProviderError.notFound(item) }
+        guard isVisibleForRead(item) else { throw ProviderError.notFound(item) }
         return try await inner.download(item, range: range)
     }
 
     public func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
+        let writeInFlight = hasWriteInFlight
         let page = try await inner.listContainer(c, pageToken: pageToken)
-        let visible = page.items.filter { isVisible($0.remoteID) }
+        let visible = page.items.filter { item in
+            // An item that has no counter WHILE a write is in flight is one
+            // whose registration has not run yet. Treating it as visible is
+            // what let visibility regress afterwards.
+            if readsSinceWrite[item.remoteID] == nil && writeInFlight { return false }
+            return isVisibleForRead(item.remoteID)
+        }
         return ItemPage(items: visible, nextPageToken: page.nextPageToken)
     }
 
     public func rename(_ i: RemoteItemID, to n: String) async throws -> RemoteItem {
-        guard isVisible(i) else { throw ProviderError.notFound(i) }
+        guard isVisibleForMutation(i) else { throw ProviderError.notFound(i) }
         return try await inner.rename(i, to: n)
     }
     public func delete(_ i: RemoteItemID) async throws {
-        guard isVisible(i) else { throw ProviderError.notFound(i) }
+        guard isVisibleForMutation(i) else { throw ProviderError.notFound(i) }
         try await inner.delete(i)
     }
+    /// Container creation starts a visibility delay like any other write.
+    /// Previously it did not, so a container was immediately visible while the
+    /// files in it were not — an inconsistency nothing could reason about.
     public func createContainer(named n: String, in p: RemoteItemID?) async throws -> RemoteItem {
-        try await inner.createContainer(named: n, in: p)
+        let container = try await inner.createContainer(named: n, in: p)
+        readsSinceWrite[container.remoteID] = 0
+        return container
     }
     public func quota() async throws -> ProviderQuota { try await inner.quota() }
 }

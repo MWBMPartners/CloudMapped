@@ -157,4 +157,59 @@ final class HostileProviderTests: XCTestCase {
         let report = await ConformanceSuite.run(against: DuplicateNameProvider.make())
         XCTAssertTrue(report.passed, report.summary)
     }
+
+    // MARK: - R-004 #11 regressions
+
+    /// Only READS advance the settling counter. Previously rename and delete
+    /// attempts advanced it too, so an unrelated mutation could make an item
+    /// visible early — a settling rule nobody could reason about.
+    func testMutationAttemptsDoNotAdvanceVisibility() async throws {
+        let p = EventuallyConsistentProvider(settleAfterReads: 1)
+        let item = try await p.upload(InMemoryPayload("x"), name: "x", to: nil, maximumChunkBytes: 4096)
+
+        // Two mutation attempts, both refused, must not settle the item.
+        for _ in 0..<2 {
+            do { _ = try await p.rename(item.remoteID, to: "y"); XCTFail("should not be visible yet") }
+            catch let e as ProviderError { XCTAssertEqual(e, .notFound(item.remoteID)) }
+        }
+
+        // Still invisible to the first read.
+        do { _ = try await p.download(item.remoteID, range: nil); XCTFail("should still be settling") }
+        catch let e as ProviderError { XCTAssertEqual(e, .notFound(item.remoteID)) }
+
+        // The read above advanced it; now it is visible.
+        let back = try await p.download(item.remoteID, range: nil).collect(limit: 1 << 20)
+        XCTAssertEqual(back, Data("x".utf8))
+    }
+
+    /// A container is a write like any other and must settle too. Previously it
+    /// was immediately visible while the files inside it were not, which is an
+    /// inconsistency nothing downstream could reason about.
+    func testContainerCreationAlsoSettles() async throws {
+        let p = EventuallyConsistentProvider(settleAfterReads: 1)
+        _ = try await p.createContainer(named: "Folder", in: nil)
+        let immediately = try await p.listContainer(nil, pageToken: nil)
+        XCTAssertTrue(immediately.items.isEmpty, "a freshly created container should not be immediately visible")
+        let later = try await p.listContainer(nil, pageToken: nil)
+        XCTAssertEqual(later.items.count, 1)
+    }
+
+    /// R-004 #10. Determinism: the corrupting schedule must depend on
+    /// invocation order, not on actor resumption order.
+    func testCorruptionScheduleIsStableAcrossRuns() async throws {
+        func run() async throws -> [Bool] {
+            let p = CorruptingProvider(corruptEvery: 2)
+            let item = try await p.upload(InMemoryPayload("abcdef"), name: "f", to: nil, maximumChunkBytes: 4096)
+            var corrupted: [Bool] = []
+            for _ in 0..<4 {
+                let d = try await p.download(item.remoteID, range: nil).collect(limit: 1 << 20)
+                corrupted.append(d != Data("abcdef".utf8))
+            }
+            return corrupted
+        }
+        let a = try await run()
+        let b = try await run()
+        XCTAssertEqual(a, b)
+        XCTAssertEqual(a, [true, false, true, false])
+    }
 }
