@@ -79,14 +79,14 @@ public struct S3Provider: StorageProvider {
         connection: S3Connection,
         sender: any HTTPSending,
         planner: S3MultipartPlanner = S3MultipartPlanner(),
-        identities: S3IdentityMap = S3IdentityMap(),
+        identities: S3IdentityMap? = nil,
         supportState: ProviderSupportState = .experimental,
         clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.connection = connection
         self.transport = S3Transport(sender: sender, endpoint: connection.endpoint)
         self.planner = planner
-        self.identities = identities
+        self.identities = identities ?? S3IdentityMap(connection: connection.id)
         self.clock = clock
         self.manifest = ProviderManifest(
             id: Self.identifier,
@@ -156,7 +156,7 @@ public struct S3Provider: StorageProvider {
             }
             // The marker object for a folder is not a file in that folder.
             if key == prefix { continue }
-            items.append(await record(
+            items.append(try await record(
                 key: key, kind: key.hasSuffix("/") ? .container : .file,
                 size: entry.integer("Size"),
                 etag: entry.value("ETag"),
@@ -167,7 +167,7 @@ public struct S3Provider: StorageProvider {
                 throw ProviderError.transient(underlying: "a listing folder arrived without a name")
             }
             if key == prefix { continue }
-            items.append(await record(key: key, kind: .container, size: nil, etag: nil, lastModified: nil))
+            items.append(try await record(key: key, kind: .container, size: nil, etag: nil, lastModified: nil))
         }
 
         // WHETHER THERE IS MORE TO COME IS THE MOST DANGEROUS FIELD HERE.
@@ -294,7 +294,7 @@ public struct S3Provider: StorageProvider {
         let reply = try await perform(
             method: "PUT", key: key, body: body, extraHeaders: headers,
             operation: .upload, item: RemoteItemID(key))
-        return await record(
+        return try await record(
             key: key, kind: .file, size: Int64(body.count),
             etag: reply.header("ETag"), lastModified: reply.header("Date"),
             checksum: reply.header("x-amz-checksum-sha256"))
@@ -391,7 +391,7 @@ public struct S3Provider: StorageProvider {
                 detail: "S3 answered the finish step without confirming the object was assembled; "
                     + "check whether \(key) exists before uploading it again")
         }
-        return await record(
+        return try await record(
             key: key, kind: .file, size: total,
             etag: assembledETag, lastModified: done.header("Date"),
             // Deliberately none. A multi-part object's ETag is a fingerprint of
@@ -490,7 +490,7 @@ public struct S3Provider: StorageProvider {
             : ""
         let newKey = folder + newName
         guard newKey != oldKey else {
-            return await record(key: oldKey, kind: .file, size: nil, etag: nil,
+            return try await record(key: oldKey, kind: .file, size: nil, etag: nil,
                                 lastModified: nil, checksum: nil)
         }
 
@@ -536,7 +536,7 @@ public struct S3Provider: StorageProvider {
             throw ProviderError.conflict(item)
         }
 
-        let renamed = await identities.rename(from: oldKey, to: newKey) { previous in
+        let renamed = try await identities.rename(from: oldKey, to: newKey) { previous in
             RemoteItem(
                 id: previous?.id ?? S3IdentityMap.derivedIdentity(
                     connection: connection.id, key: newKey),
@@ -588,7 +588,7 @@ public struct S3Provider: StorageProvider {
 
     public func delete(_ item: RemoteItemID) async throws {
         _ = try await perform(method: "DELETE", key: item.rawValue, operation: .delete, item: item)
-        await identities.forget(item.rawValue)
+        try await identities.forget(item.rawValue)
     }
 
     // MARK: - Containers
@@ -605,7 +605,7 @@ public struct S3Provider: StorageProvider {
         // be a surprising answer to a harmless request.
         let reply = try await perform(
             method: "PUT", key: key, operation: .upload, item: RemoteItemID(key))
-        return await record(
+        return try await record(
             key: key, kind: .container, size: 0,
             etag: reply.header("ETag"), lastModified: reply.header("Date"), checksum: nil)
     }
@@ -652,7 +652,7 @@ public struct S3Provider: StorageProvider {
     private func record(
         key: String, kind: RemoteItemKind, size: Int64?, etag: String?,
         lastModified: String?, checksum: String? = nil
-    ) async -> RemoteItem {
+    ) async throws -> RemoteItem {
         let tag = etag.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
         let parent = Self.parentKey(of: key)
         let observed = RemoteItem(
@@ -674,7 +674,7 @@ public struct S3Provider: StorageProvider {
             // Comparing it against a locally computed one would report perfectly
             // good files as corrupted. R-006 (finding 13).
             remoteChecksum: checksum)
-        return await identities.remember(observed)
+        return try await identities.remember(observed)
     }
 
     // MARK: - Small conversions

@@ -1,0 +1,165 @@
+// =============================================================================
+// CloudMapped — CloudMappedSchema.swift
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+// Proprietary and confidential.
+//
+// WHAT THIS IS, IN PLAIN WORDS
+//   The shape of CloudMapped's database, and the list of steps that build it.
+//   Every change to the shape is a numbered step that is applied once and never
+//   edited afterwards, so any database can be brought up to date from whatever
+//   state it is in.
+//
+// WHY THE STEPS ARE NEVER EDITED
+//   Somebody's database out there has already run step 1. Changing what step 1
+//   does now means their database and a fresh one end up different shapes while
+//   both claim to be version 1 — and every bug that follows is unreproducible.
+//   A change is always a NEW step.
+//
+// WHAT IS DELIBERATELY NOT HERE YET
+//   §155 lists seventeen kinds of thing the database might eventually hold:
+//   users, devices, client applications, endpoint grants, provider connections,
+//   endpoints, remote items, sync anchors, content versions, metadata versions,
+//   transfers, sync jobs, conflicts, profiles, policy, entitlement cache and
+//   history.
+//
+//   Three of them are built here, because three of them have code that actually
+//   uses them today. The other fourteen are not, and inventing tables nothing
+//   reads would be building a shape before knowing what has to fit in it — then
+//   discovering, once something does use them, that the shape is wrong and the
+//   data already stored in it has to be migrated. An empty table is not
+//   progress; it is a guess with a schema version attached.
+// =============================================================================
+
+import Foundation
+import CloudMappedCore
+
+/// CloudMapped's database shape, and how to build it.
+public enum CloudMappedSchema {
+
+    /// Every step, in order. **Append only. Never edit an existing entry.**
+    public static let ledger = MigrationPlanner(migrations: [
+        Migration(id: 1, name: "connections, remote items and transfers"),
+    ])
+
+    /// The version a fresh build produces.
+    public static var currentVersion: Int { ledger.targetVersion }
+
+    /// Brings a database up to date.
+    ///
+    /// Each step runs in its own transaction and moves the recorded version in
+    /// the SAME transaction, so a machine that dies half-way leaves a database
+    /// whose recorded version genuinely matches its shape.
+    @discardableResult
+    public static func bringUpToDate(
+        _ store: SQLiteStore, destructiveStepsApproved: Bool = false
+    ) throws -> [Migration] {
+        try store.migrate(using: ledger, destructiveStepsApproved: destructiveStepsApproved) { step, db in
+            switch step.id {
+            case 1: try applyFirstStep(to: db)
+            default:
+                // A step in the ledger with no code behind it would advance the
+                // version and change nothing, so the database would claim a
+                // shape it does not have. Failing here is the only safe answer.
+                throw SQLiteStore.StoreError.sql(
+                    "step \(step.id) (\(step.name)) is listed but has no instructions")
+            }
+        }
+    }
+
+    /// Step 1: the three kinds of record that code actually uses today.
+    private static func applyFirstStep(to db: SQLiteStore) throws {
+        // WHY `STRICT`: without it SQLite will happily store the word "later" in
+        // a column meant for a number, and the mistake surfaces much later as
+        // something unrelated. With it, the wrong kind of value is refused at
+        // the point it is written.
+
+        // An account at a provider. Two accounts at the same provider are
+        // different scopes and must never be merged (§42), which is why the
+        // connection appears in every other table below.
+        try db.execute("""
+            CREATE TABLE provider_connections (
+                id          TEXT    PRIMARY KEY NOT NULL,
+                provider    TEXT    NOT NULL,
+                label       TEXT    NOT NULL,
+                created_at  INTEGER NOT NULL
+            ) STRICT;
+            """)
+
+        // A file or folder as we last saw it.
+        //
+        // The `identity` column is the point of the whole table. §73 forbids
+        // treating a file's location as its identity, and for a service like S3
+        // the location is all the service itself offers — so the lasting
+        // identity has to be ours, written down here, and carried across a
+        // rename by updating `remote_id` while leaving `identity` alone.
+        try db.execute("""
+            CREATE TABLE remote_items (
+                identity             TEXT    PRIMARY KEY NOT NULL,
+                connection           TEXT    NOT NULL
+                                     REFERENCES provider_connections(id) ON DELETE RESTRICT,
+                provider             TEXT    NOT NULL,
+                remote_id            TEXT    NOT NULL,
+                parent_remote_id     TEXT,
+                kind                 TEXT    NOT NULL,
+                name                 TEXT    NOT NULL,
+                size_bytes           INTEGER,
+                content_generation   TEXT,
+                metadata_generation  TEXT,
+                remote_checksum      TEXT,
+                last_seen_at         INTEGER NOT NULL
+            ) STRICT;
+            """)
+
+        // ONE identity per location, enforced by the database rather than by
+        // careful code. Cross-review R-006 found two live files sharing one
+        // identity because the in-memory version had no such rule; a unique
+        // index makes that impossible rather than merely unlikely.
+        try db.execute("""
+            CREATE UNIQUE INDEX remote_items_one_per_location
+                ON remote_items (connection, remote_id);
+            """)
+        // Listing a folder's contents is the commonest question asked of this
+        // table, so it is worth an index of its own.
+        try db.execute("""
+            CREATE INDEX remote_items_by_parent
+                ON remote_items (connection, parent_remote_id);
+            """)
+
+        // A transfer that is under way, or was when the machine last stopped.
+        //
+        // The blow-by-blow record of what a transfer did lives in its own
+        // append-only file (§65), because that file survives a crash mid-write
+        // in a way a database row does not. What lives HERE is the register: one
+        // row per job, saying it exists and where its file is. Without it,
+        // finding unfinished work after a crash means guessing from a directory
+        // listing.
+        try db.execute("""
+            CREATE TABLE transfers (
+                job           TEXT    PRIMARY KEY NOT NULL,
+                connection    TEXT    NOT NULL
+                              REFERENCES provider_connections(id) ON DELETE RESTRICT,
+                item          TEXT    REFERENCES remote_items(identity) ON DELETE RESTRICT,
+                state         TEXT    NOT NULL,
+                journal_path  TEXT    NOT NULL,
+                created_at    INTEGER NOT NULL,
+                updated_at    INTEGER NOT NULL
+            ) STRICT;
+            """)
+        // "What was still running when we stopped?" is the question recovery
+        // asks first, so it should not require reading every row ever written.
+        try db.execute("CREATE INDEX transfers_by_state ON transfers (state);")
+    }
+}
+
+// MARK: - Why deleting a connection is deliberately awkward
+
+// The two `ON DELETE RESTRICT` rules above mean an account cannot be removed
+// while records still point at it. The tempting alternative — remove the account
+// and let everything belonging to it disappear with it — is a bad trade here.
+//
+// Those records ARE the identities. Throw them away and reconnecting the same
+// account afterwards produces a fresh identity for every file, so everything
+// looks new: re-downloaded, re-uploaded, or in the worst case treated as a
+// deletion followed by a creation. Making the removal explicit means somebody
+// has to decide what happens to the records, which is the decision §254 wants
+// made deliberately rather than as a side effect.

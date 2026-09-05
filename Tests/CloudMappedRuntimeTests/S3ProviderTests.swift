@@ -23,7 +23,8 @@ final class S3ProviderTests: XCTestCase {
 
     private func make(
         _ service: InMemoryS3,
-        planner: S3MultipartPlanner = S3MultipartPlanner()
+        planner: S3MultipartPlanner = S3MultipartPlanner(),
+        identities: S3IdentityMap? = nil
     ) -> S3Provider {
         let connection = S3Connection(
             id: connectionID,
@@ -34,7 +35,7 @@ final class S3ProviderTests: XCTestCase {
                     secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
             })
         return S3Provider(connection: connection, sender: service, planner: planner,
-                          clock: { [when] in when })
+                          identities: identities, clock: { [when] in when })
     }
 
     // MARK: - The whole suite, end to end
@@ -660,5 +661,61 @@ final class S3ProviderTests: XCTestCase {
         // fingerprint at all.
         let page = try await provider.listContainer(nil, pageToken: nil)
         XCTAssertNil(page.items.first?.remoteChecksum)
+    }
+
+    // MARK: - Identities that outlive the app
+
+    /// The gap the in-memory identity map documented, now closed.
+    ///
+    /// Upload a file, close everything, open it again, rename the file: it must
+    /// still be the same file. Without a lasting record it would not be, and the
+    /// rename would look like a deletion followed by a fresh upload — which for
+    /// a large file means downloading it all over again for nothing.
+    func testAFileIsStillTheSameFileAfterTheAppIsClosedAndReopened() async throws {
+        let folder = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("cloudmapped-s3-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let databasePath = folder.appendingPathComponent("store.sqlite")
+
+        // The pretend bucket outlives both runs, exactly as a real one would.
+        let service = InMemoryS3(bucket: "examplebucket", pageSize: 50)
+
+        func openTheApp() throws -> RemoteItemStore {
+            let database = try SQLiteStore(url: databasePath)
+            try CloudMappedSchema.bringUpToDate(database)
+            return RemoteItemStore(store: database)
+        }
+
+        // --- First run ---
+        let firstIdentity: UUID
+        do {
+            let items = try openTheApp()
+            try await items.rememberConnection(id: connectionID, provider: "s3", label: "Test bucket")
+            let provider = make(service, identities: S3IdentityMap(
+                connection: connectionID, durable: items))
+            firstIdentity = try await provider.upload(
+                InMemoryPayload("my important file"), name: "notes.txt",
+                to: nil, maximumChunkBytes: 64).id
+        }
+
+        // --- Second run, everything in memory thrown away ---
+        let items = try openTheApp()
+        let provider = make(service, identities: S3IdentityMap(
+            connection: connectionID, durable: items))
+
+        let listed = try await provider.listContainer(nil, pageToken: nil)
+        let seen = try XCTUnwrap(listed.items.first { $0.name == "notes.txt" })
+        XCTAssertEqual(seen.id, firstIdentity, "the file was not recognised after a restart")
+
+        let renamed = try await provider.rename(seen.remoteID, to: "thoughts.txt")
+        XCTAssertEqual(renamed.id, firstIdentity,
+                       "a rename after a restart looked like a different file")
+
+        // And the rename is written down too, so a THIRD run agrees.
+        let afterwards = try await items.item(connection: connectionID, remoteID: "thoughts.txt")
+        XCTAssertEqual(afterwards?.id, firstIdentity)
+        let oldPlace = try await items.item(connection: connectionID, remoteID: "notes.txt")
+        XCTAssertNil(oldPlace)
     }
 }

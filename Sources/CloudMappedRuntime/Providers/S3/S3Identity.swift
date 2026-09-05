@@ -16,17 +16,15 @@
 //
 //   That is what this is: CloudMapped's own record of "this key is that file".
 //
-// WHAT IT DOES NOT DO YET, STATED PLAINLY
-//   It remembers things only while the app is running. Close the app and the
-//   identities are minted again from scratch. That is tolerable today because
-//   nothing yet persists across a restart, and it is deliberately NOT hidden:
-//   the durable version belongs with §155's entity tables, which are the next
-//   piece of work on the persistence side.
+// HOW LONG IT REMEMBERS
+//   Give it a `RemoteItemStore` and it remembers on disk, so identities survive
+//   the app being closed. Without one it remembers only while the app is
+//   running — which is fine for a test and not fine for a user's files, so
+//   production code should always pass one.
 //
-//   To soften it, a first-sighting identity is DERIVED from the connection and
-//   the key rather than being random. So two runs that see the same unrenamed
-//   object agree about what it is. Only renames need the in-memory record, and
-//   only until §155 lands.
+//   Either way, a first-sighting identity is DERIVED from the account and the
+//   key rather than being random, so two runs that see the same unrenamed object
+//   agree about what it is even with nothing written down.
 // =============================================================================
 
 import Foundation
@@ -38,6 +36,13 @@ import CloudMappedCore
 /// once, and two jobs minting an identity for the same key simultaneously would
 /// otherwise produce two identities for one file.
 public actor S3IdentityMap {
+    /// Where identities are kept between runs. Without one, everything here is
+    /// forgotten when the app closes.
+    private let durable: RemoteItemStore?
+    /// The account these keys belong to. Two accounts at the same provider are
+    /// different scopes and must never be merged (§42).
+    private let connection: UUID
+
     private var itemsByKey: [String: RemoteItem] = [:]
     /// Which key currently holds each identity.
     ///
@@ -49,7 +54,10 @@ public actor S3IdentityMap {
     /// one. Cross-review R-006 (finding 4).
     private var keysByIdentity: [UUID: String] = [:]
 
-    public init() {}
+    public init(connection: UUID, durable: RemoteItemStore? = nil) {
+        self.connection = connection
+        self.durable = durable
+    }
 
     /// The identity a key should have when we have never seen it before.
     ///
@@ -77,7 +85,17 @@ public actor S3IdentityMap {
     }
 
     /// What we know about a key, if anything.
-    public func item(forKey key: String) -> RemoteItem? { itemsByKey[key] }
+    ///
+    /// Asks memory first and the lasting record second, because the lasting
+    /// record is a file on disk and the answer is usually already to hand.
+    public func item(forKey key: String) async throws -> RemoteItem? {
+        if let known = itemsByKey[key] { return known }
+        guard let durable,
+              let stored = try await durable.item(
+                connection: connection, remoteID: RemoteItemID(key)) else { return nil }
+        remember(stored, inMemoryOnly: true)
+        return stored
+    }
 
     /// Records what we now know about a key.
     ///
@@ -91,10 +109,24 @@ public actor S3IdentityMap {
     ///      identity.
     ///   3. Otherwise the offered identity is used as it stands.
     @discardableResult
-    public func remember(_ observed: RemoteItem) -> RemoteItem {
+    public func remember(_ observed: RemoteItem) async throws -> RemoteItem {
+        // With somewhere lasting to keep it, that is the authority: it holds
+        // identities from previous runs, and the database itself enforces the
+        // one-identity-per-location rule rather than leaving it to careful code.
+        if let durable {
+            let settled = try await durable.remember(observed)
+            remember(settled, inMemoryOnly: true)
+            return settled
+        }
+        return remember(observed, inMemoryOnly: false)
+    }
+
+    /// The in-memory half. Also used to cache what the lasting record said.
+    @discardableResult
+    private func remember(_ observed: RemoteItem, inMemoryOnly: Bool) -> RemoteItem {
         let key = observed.remoteID.rawValue
 
-        if let known = itemsByKey[key] {
+        if !inMemoryOnly, let known = itemsByKey[key] {
             let reconciled = observed.withIdentity(known.id)
             itemsByKey[key] = reconciled
             keysByIdentity[known.id] = key
@@ -102,11 +134,9 @@ public actor S3IdentityMap {
         }
 
         var identity = observed.id
-        if let owner = keysByIdentity[identity], owner != key {
+        if !inMemoryOnly, let owner = keysByIdentity[identity], owner != key {
             // Random rather than derived: there is nothing left to derive it
-            // from that would not collide again. It will not survive a restart,
-            // which is the same limitation the whole map has and which §155's
-            // durable tables are the answer to.
+            // from that would not collide again.
             identity = UUID()
         }
         let settled = observed.withIdentity(identity)
@@ -121,8 +151,16 @@ public actor S3IdentityMap {
     /// new record from the old one so the caller decides what changed — for a
     /// rename that is the name, the key and the metadata generation.
     public func rename(
-        from oldKey: String, to newKey: String, describe: (RemoteItem?) -> RemoteItem
-    ) -> RemoteItem {
+        from oldKey: String, to newKey: String, describe: @Sendable (RemoteItem?) -> RemoteItem
+    ) async throws -> RemoteItem {
+        if let durable {
+            let moved = try await durable.rename(
+                connection: connection, from: RemoteItemID(oldKey), to: RemoteItemID(newKey),
+                describe: describe)
+            itemsByKey.removeValue(forKey: oldKey)
+            remember(moved, inMemoryOnly: true)
+            return moved
+        }
         let previous = itemsByKey[oldKey]
         var moved = describe(previous)
         if let previous { moved = moved.withIdentity(previous.id) }
@@ -133,10 +171,11 @@ public actor S3IdentityMap {
     }
 
     /// Forgets a key, after the object behind it is gone.
-    public func forget(_ key: String) {
+    public func forget(_ key: String) async throws {
         if let gone = itemsByKey.removeValue(forKey: key) {
             keysByIdentity.removeValue(forKey: gone.id)
         }
+        try await durable?.forget(connection: connection, remoteID: RemoteItemID(key))
     }
 }
 
