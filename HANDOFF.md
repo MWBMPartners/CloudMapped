@@ -27,16 +27,26 @@ GitHub state, before any product code. §259 puts deep provider work last.
 - **Cross-LLM review (§249)** — R-001 (14 findings, 12 fixed) and R-002 (23
   findings, all accepted) complete, with corrections swept through every
   affected document. See `.openai/REVIEW_LOG.md`.
+- **Code** — `CloudMappedCore` builds and tests green in CI: §36 capability
+  intersection, §65 fourteen-state journal, §13 version axes. 23 tests.
+- **App** — `project.yml` generates and builds unsigned in CI; `minos 15.0`
+  verified in the binary. No App Group (OG-6) and no Team ID (OG-7), by design.
+- **D-009** — S3 and SFTP ship before Bunkr; roadmap restructured to match.
 
 ## NEXT
 
-1. **#18 XcodeGen skeleton** — `project.yml`, targets, `Package.swift`. Declare
-   the macOS 15 floor in BOTH manifests and keep them consistent (R-002 #5).
-2. **#19 §230 type vocabulary**, then **#20 MockProvider** (§231) — the
-   substrate for all conformance, fault-injection and crash testing.
-3. **#21 Runtime/Core boundary** plus the CI gate that builds the runtime alone.
-4. Secret scanning (#14, gitleaks CLI, checksum-pinned) and the security
-   backport workflow (#15). Wiki decision (#17).
+1. **#20 MockProvider** (§231) — must model an upload-only, no-rename,
+   no-delete, no-checksum shape, not just a well-behaved one. D-009 makes this
+   the guard against S3's assumptions leaking into the model.
+2. **#19 remaining §230 types** — endpoints, provider manifest, receipts.
+3. **#54 S3** then **#55 SFTP** — the first real providers (D-009).
+4. Secret scanning (#14, gitleaks pinned to a verified checksum) and the
+   security backport workflow (#15).
+
+**Needs one manual action from the owner:** create any page once at
+<https://github.com/MWBMPartners/CloudMapped/wiki>, then
+`scripts/publish-wiki.sh` publishes the four authored pages. GitHub has no API
+for a wiki's first page (#17).
 
 ## Blocked — awaiting the owner
 
