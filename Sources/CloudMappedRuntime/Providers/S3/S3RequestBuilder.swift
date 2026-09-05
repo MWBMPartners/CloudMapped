@@ -45,10 +45,19 @@ public struct S3Endpoint: Sendable, Hashable {
     public let bucket: String
     public let addressing: S3AddressingStyle
     public let usesTLS: Bool
+    /// Whether this service honours "only write this if nothing is there".
+    ///
+    /// AWS does. Some S3-compatible services quietly ignore the header, and a
+    /// service that ignores it will overwrite. There is no way to detect that
+    /// from the outside, so it is stated per endpoint rather than assumed — and
+    /// setting it to `false` is a decision to accept that an upload can replace
+    /// an existing file.
+    public let honoursConditionalWrites: Bool
 
     public init(
         host: String, port: Int? = nil, region: String, bucket: String,
-        addressing: S3AddressingStyle = .virtualHosted, usesTLS: Bool = true
+        addressing: S3AddressingStyle = .virtualHosted, usesTLS: Bool = true,
+        honoursConditionalWrites: Bool = true
     ) {
         precondition(!host.contains(":"),
                      "pass a port through the `port` parameter, not inside `host`")
@@ -58,6 +67,7 @@ public struct S3Endpoint: Sendable, Hashable {
         self.bucket = bucket
         self.addressing = addressing
         self.usesTLS = usesTLS
+        self.honoursConditionalWrites = honoursConditionalWrites
     }
 
     /// AWS's own endpoint for a region.

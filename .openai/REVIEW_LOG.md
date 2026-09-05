@@ -358,6 +358,60 @@ cannot loop forever on any input.
 
 ---
 
+## R-006 — The S3 storage provider
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | `S3Provider`, `S3Transport`, `S3XML`, `S3Identity`, the in-memory S3 stand-in, and both S3 test files |
+| **Findings** | 15 — 8 high severity, 7 medium |
+| **Disposition** | **All 15 accepted and fixed.** Nothing rejected. |
+| **Evidence** | 284 tests, 0 failures; §151 conformance still 11 passed, 1 refused, 0 failures |
+
+This was the most productive review so far, and the most uncomfortable. Eight of
+the fifteen were ways a user could lose, duplicate or misidentify a file. Three
+of them existed **because the pretend S3 used for testing was politer than the
+real one** — it accepted requests Amazon would reject, so the tests agreed with
+code that would have failed in production.
+
+### The eight that could have cost somebody a file
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 1 | Uploading a file called `report.txt` silently replaced any existing `report.txt`. In a bucket without versioning, the previous contents were simply gone. `StorageProvider.upload` is documented as creating a NEW item, so replacing one was never what was asked for | uploads carry "only write this if nothing is there" and refuse with a conflict naming the file. Whether the service honours that is now a per-endpoint fact rather than an assumption, because some S3-compatible services ignore it |
+| 2 | A rename copied the file and then deleted **whatever was at the old name by then** — which, if somebody had saved new work there meanwhile, was content that had never been copied anywhere | the copy is tied to the exact version examined, and the original is checked again before it is removed. If it changed, it is left alone |
+| 3 | The XML reader tidied whitespace off every value, including object keys. `" report.txt "` and `"report.txt"` are two different, valid S3 keys; they became one, so deleting the item standing for one would delete the other. A whitespace-only key vanished from listings entirely | text is preserved exactly. Tidying is available where whitespace is only formatting — flags, numbers, timestamps — and used nowhere near a key |
+| 4 | Rename `a` to `b`, then create a new `a`: both live files ended up with the same identity, because the identity was derived from the name and the renamed file had taken its old one with it | the map now knows which name holds each identity and mints a fresh one rather than handing out a duplicate |
+| 5 | A listing that said "there is more" but gave nothing to continue from was reported as **finished**. Every unlisted file would then look deleted, and a sync propagating deletions would act on it | an uncontinuable or unclear listing fails. A missing entry key fails too, rather than being skipped |
+| 6 | The "finish this upload" step accepted a 200 with an empty or unreadable body as proof the object had been assembled | the reply must actually confirm it, or the outcome is unknown and must be reconciled |
+| 7 | Every failure of the rename's final delete became a plain conflict — including "no answer came back". So a rename that had in fact completed was reported as needing a person to fix it | an unknown outcome stays unknown |
+| 8 | Downloads used a queue with no limit. The side producing bytes ran ahead of the side consuming them, so a slow reader — writing to disk, hashing, paused — left the whole file in memory. That is precisely what §67 forbids | the byte streams are now demand-driven throughout: nothing is produced until somebody asks for the next piece. This changed a Core type (`ByteChunks`) and applies to uploads as well as downloads |
+
+### The seven that were wrong rather than dangerous
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 9 | Renaming a folder moved its empty marker, stranded every file underneath, reported success, and returned the result as a file | refused with a clear conflict until the real operation exists |
+| 10 | A rename carried the old content marker forward. For a file uploaded in pieces the copy genuinely produces a different one, so the very next listing disagreed and the file looked changed a moment later | the destination's real marker is recorded. The pretend S3 now models this faithfully, which is what had hidden it |
+| 11 | A file above five gigabytes could be uploaded but not renamed, and the resulting error was classified as worth retrying — so it would retry for ever | refused clearly as too large, with the real operation left as future work |
+| 12 | The planner's part sizes were thrown away and a flat five-megabyte floor used instead. A sixty-gigabyte file would upload roughly forty-nine of them and then fail at piece 10,001. A file ending exactly on the ten-thousandth piece was also rejected | the planner's sizes are used, and the piece-count check runs before the work rather than after |
+| 13 | An ETag with no dash in it was reported as a content checksum. A file in a bucket with managed encryption also has one, and it is not a fingerprint of the content — so comparing it locally would report perfectly good files as corrupted | only a checksum the service states outright is reported. One-piece uploads now send a SHA-256 fingerprint, which S3 verifies and echoes back, so there is a real end-to-end check where there was none |
+| 14 | A reply saying the last byte was the largest number a computer can hold crashed the application while working out "the byte after that" — from an untrusted header | checked arithmetic |
+| 15 | The "large file" test used thirty thousand bytes, which is under S3's five-megabyte minimum piece size, so it sent exactly **one** piece. Deleting the loop that sends the full ones would not have failed it. The pretend S3 also accepted wrong fingerprints, out-of-order pieces and undersized ones | the test sends twelve megabytes in three pieces and asserts as much; the stand-in enforces all three rules |
+
+### What this says about testing against a stand-in
+
+Findings 1, 10 and 15 all came from the same root: a pretend service that was
+easier to satisfy than the real one. A stand-in is only worth having if it is at
+least as strict as the thing it stands in for, and every rule added here was one
+Amazon already enforces. That is now the standing rule for it.
+
+None of this changes the honest position: **nothing here has ever talked to a
+real S3 bucket.**
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -366,4 +420,5 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 | ID | Scope | Raised |
 |---|---|---|
 | R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
-| R-005 | CI and security workflows | pending |
+| R-005 | CI and security workflows | complete |
+| R-007 | The §155 entity tables and parameterised SQLite access | pending |

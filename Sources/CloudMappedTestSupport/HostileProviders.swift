@@ -136,7 +136,7 @@ public actor CorruptingProvider: StorageProvider {
         return PayloadStream(
             totalBytes: stream.totalBytes,
             servedRange: stream.servedRange,
-            bytes: AsyncThrowingStream { c in c.yield(payload); c.finish() })
+            bytes: ByteChunks.of(payload, inPiecesOfAtMost: 64 * 1024))
     }
 }
 

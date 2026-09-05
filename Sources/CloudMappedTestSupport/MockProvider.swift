@@ -377,12 +377,13 @@ public actor MockProvider: StorageProvider {
             served = ByteRange(lowerBound: range.lowerBound, upperBound: upper)
         }
 
+        // Handed over in pieces, as a real provider does. A mock that delivered
+        // the whole object at once would let a provider pass tests that a
+        // streaming implementation then fails.
         let payload = slice
-        let stream = AsyncThrowingStream<Data, Error> { continuation in
-            continuation.yield(payload)
-            continuation.finish()
-        }
-        return PayloadStream(totalBytes: Int64(data.count), servedRange: served, bytes: stream)
+        return PayloadStream(
+            totalBytes: Int64(data.count), servedRange: served,
+            bytes: ByteChunks.of(payload, inPiecesOfAtMost: 64 * 1024))
     }
 
     public func rename(_ item: RemoteItemID, to newName: String) async throws -> RemoteItem {

@@ -13,6 +13,7 @@ import XCTest
 import Foundation
 @testable import CloudMappedRuntime
 import CloudMappedCore
+import CryptoKit
 import CloudMappedTestSupport
 
 final class S3ProviderTests: XCTestCase {
@@ -103,28 +104,38 @@ final class S3ProviderTests: XCTestCase {
 
     /// The path that matters for real data: too big for one request, so it goes
     /// up in numbered pieces and is assembled at the far end.
-    func testALargeFileGoesUpInPiecesAndComesBackWhole() async throws {
+    ///
+    /// The payload is deliberately larger than twice S3's five-megabyte minimum
+    /// piece size, so it really is split into three. An earlier version of this
+    /// test used thirty thousand bytes, which is under the minimum — so it sent
+    /// exactly ONE piece, and deleting the loop that sends the full ones would
+    /// not have failed it. Cross-review R-006 (finding 15).
+    func testALargeFileGoesUpInSeveralPiecesAndComesBackWhole() async throws {
         let service = InMemoryS3(bucket: "examplebucket")
-        // A deliberately tiny threshold, so a test-sized file takes the
-        // multi-part path. The real threshold is 100 MiB, which no test should
-        // have to allocate.
-        let provider = make(service, planner: S3MultipartPlanner(multipartThresholdBytes: 1024))
-        let payload = Data((0..<30_000).map { UInt8($0 % 253) })
+        let provider = make(service, planner: S3MultipartPlanner(
+            multipartThresholdBytes: 1024, partSizeBytes: 5 * 1024 * 1024))
+        // 12 MiB: five, five, then two.
+        let payload = Data((0..<(12 * 1024 * 1024)).map { UInt8($0 % 253) })
 
         let item = try await provider.upload(
-            InMemoryPayload(payload), name: "big.bin", to: nil, maximumChunkBytes: 4096)
-        XCTAssertEqual(item.sizeInBytes, 30_000)
+            InMemoryPayload(payload), name: "big.bin", to: nil, maximumChunkBytes: 64 * 1024)
+        XCTAssertEqual(item.sizeInBytes, Int64(payload.count))
 
-        let back = try await provider.download(item.remoteID, range: nil).collect(limit: 1 << 20)
+        let back = try await provider.download(item.remoteID, range: nil)
+            .collect(limit: 16 * 1024 * 1024)
         XCTAssertEqual(back, payload, "the pieces were reassembled in the wrong order or one was lost")
 
-        // A multi-part object's ETag is a fingerprint of the pieces' fingerprints,
-        // not of the content. Reporting it as a checksum would raise a false
-        // corruption alarm on every large file.
-        XCTAssertNil(item.remoteChecksum)
         let requests = await service.requestLog
-        XCTAssertTrue(requests.contains { $0.query["uploads"] != nil }, "multi-part never started")
-        XCTAssertTrue(requests.contains { $0.query["partNumber"] != nil }, "no parts were sent")
+        let pieces = requests.filter { $0.query["partNumber"] != nil }
+        XCTAssertEqual(pieces.count, 3, "the file did not actually go up in pieces")
+        XCTAssertEqual(pieces.compactMap { $0.query["partNumber"] }, ["1", "2", "3"])
+
+        // A multi-piece object's marker is a fingerprint of the pieces'
+        // fingerprints, not of the content. Reporting it as a checksum would
+        // raise a false corruption alarm on every large file.
+        XCTAssertNil(item.remoteChecksum)
+        XCTAssertTrue(item.contentGeneration?.rawValue.contains("-3") == true,
+                      "S3 marks a three-piece object with a trailing -3")
     }
 
     /// If a piece fails to upload, the pieces already sent must be thrown away.
@@ -398,5 +409,256 @@ final class S3ProviderTests: XCTestCase {
         let mine = S3IdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
         let theirs = S3IdentityMap.derivedIdentity(connection: UUID(), key: "a/b.txt")
         XCTAssertNotEqual(mine, theirs)
+    }
+
+    // MARK: - R-006: not destroying what is already there
+
+    /// Uploading is documented as creating a NEW item. Without a guard, a second
+    /// upload of the same name silently replaces the first, and in a bucket
+    /// without versioning the previous contents are simply gone.
+    func testUploadingOverAnExistingFileIsRefusedRatherThanSilentlyReplacingIt() async throws {
+        let service = InMemoryS3(bucket: "examplebucket")
+        let provider = make(service)
+        _ = try await provider.upload(
+            InMemoryPayload("the original"), name: "report.txt", to: nil, maximumChunkBytes: 64)
+
+        do {
+            _ = try await provider.upload(
+                InMemoryPayload("something else"), name: "report.txt", to: nil, maximumChunkBytes: 64)
+            XCTFail("an existing file was silently replaced")
+        } catch let error as ProviderError {
+            // The refusal names the file, so a person can be told which one.
+            XCTAssertEqual(error, .conflict(RemoteItemID("report.txt")))
+            XCTAssertTrue(error.requiresUserAction)
+        }
+
+        let kept = try await service.object("report.txt")
+        XCTAssertEqual(kept.map { String(data: $0.bytes, encoding: .utf8) }, "the original")
+    }
+
+    /// Renaming onto a name that is already taken must not destroy what is there.
+    func testRenamingOntoAnExistingNameIsRefused() async throws {
+        let service = InMemoryS3(bucket: "examplebucket")
+        let provider = make(service)
+        let source = try await provider.upload(
+            InMemoryPayload("moving"), name: "a.txt", to: nil, maximumChunkBytes: 64)
+        _ = try await provider.upload(
+            InMemoryPayload("already here"), name: "b.txt", to: nil, maximumChunkBytes: 64)
+
+        do {
+            _ = try await provider.rename(source.remoteID, to: "b.txt")
+            XCTFail("a rename overwrote an existing file")
+        } catch {}
+
+        let kept = try await service.object("b.txt")
+        XCTAssertEqual(kept.map { String(data: $0.bytes, encoding: .utf8) }, "already here")
+        let keys = await service.keys()
+        XCTAssertEqual(keys, ["a.txt", "b.txt"], "nothing should have moved")
+    }
+
+    /// The nastiest rename case. Somebody saves new content to the original
+    /// while we are copying it. The copy holds the OLD content, so removing the
+    /// original would destroy work that was never copied anywhere.
+    func testARenameLeavesTheOriginalAloneIfSomebodyElseChangedItMeanwhile() async throws {
+        let service = InMemoryS3(bucket: "examplebucket")
+        let provider = make(service)
+        let item = try await provider.upload(
+            InMemoryPayload("old content"), name: "shared.txt", to: nil, maximumChunkBytes: 64)
+
+        var faults = InMemoryS3.Faults()
+        faults.somebodyElseChangesTheSourceAfterACopy = true
+        await service.setFaults(faults)
+
+        do {
+            _ = try await provider.rename(item.remoteID, to: "mine.txt")
+            XCTFail("the rename should have stopped rather than deleting newer content")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .conflict(item.remoteID))
+        }
+
+        let survivor = try await service.object("shared.txt")
+        XCTAssertEqual(survivor.map { String(data: $0.bytes, encoding: .utf8) },
+                       "somebody else's newly saved work",
+                       "somebody else's work was destroyed by a rename that never copied it")
+    }
+
+    /// Renaming a folder means moving everything under it. Doing the file
+    /// version of that would move an empty marker, strand the entire contents,
+    /// and report success.
+    func testRenamingAFolderIsRefusedRatherThanStrandingItsContents() async throws {
+        let service = InMemoryS3(bucket: "examplebucket", pageSize: 50)
+        let provider = make(service)
+        let folder = try await provider.createContainer(named: "holiday", in: nil)
+        _ = try await provider.upload(
+            InMemoryPayload("beach"), name: "beach.jpg", to: folder.remoteID, maximumChunkBytes: 64)
+
+        do {
+            _ = try await provider.rename(folder.remoteID, to: "vacation")
+            XCTFail("a folder rename must not silently strand its contents")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .conflict(folder.remoteID))
+        }
+        let keys = await service.keys()
+        XCTAssertEqual(keys, ["holiday/", "holiday/beach.jpg"])
+    }
+
+    /// One copy request cannot move an object above five gigabytes. Saying so
+    /// plainly beats an HTTP 400 that the error mapping would classify as worth
+    /// retrying — which would retry for ever.
+    func testAFileTooLargeToCopyIsRefusedClearly() async throws {
+        let service = InMemoryS3(bucket: "examplebucket")
+        let provider = make(service)
+        let item = try await provider.upload(
+            InMemoryPayload("pretend this is enormous"), name: "huge.bin",
+            to: nil, maximumChunkBytes: 64)
+
+        var faults = InMemoryS3.Faults()
+        faults.pretendEveryObjectIsHuge = true
+        await service.setFaults(faults)
+
+        do {
+            _ = try await provider.rename(item.remoteID, to: "still-huge.bin")
+            XCTFail("expected a clear refusal")
+        } catch let error as ProviderError {
+            guard case .itemTooLarge = error else {
+                return XCTFail("expected itemTooLarge, got \(error)")
+            }
+            XCTAssertFalse(error.isRetryable, "retrying this can never work")
+        }
+    }
+
+    // MARK: - R-006: not reporting a partial listing as a complete one
+
+    /// If S3 says there is more but does not say where to continue, the listing
+    /// is incomplete. Reporting it as finished would make every unlisted file
+    /// look deleted — and a sync that propagates deletions would act on that.
+    func testAListingThatCannotBeContinuedFailsRatherThanLookingFinished() async throws {
+        let service = InMemoryS3(bucket: "examplebucket", pageSize: 2)
+        let provider = make(service)
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            _ = try await provider.upload(
+                InMemoryPayload(name), name: name, to: nil, maximumChunkBytes: 64)
+        }
+
+        var faults = InMemoryS3.Faults()
+        faults.listingClaimsMoreButGivesNoToken = true
+        await service.setFaults(faults)
+
+        do {
+            _ = try await provider.listContainer(nil, pageToken: nil)
+            XCTFail("a listing that cannot be continued was reported as complete")
+        } catch let error as ProviderError {
+            XCTAssertTrue(error.isRetryable)
+        }
+    }
+
+    func testAListingThatNeverSaysWhetherItIsCompleteIsRefused() async throws {
+        let service = InMemoryS3(bucket: "examplebucket", pageSize: 50)
+        let provider = make(service)
+        _ = try await provider.upload(
+            InMemoryPayload("a"), name: "a.txt", to: nil, maximumChunkBytes: 64)
+
+        var faults = InMemoryS3.Faults()
+        faults.listingOmitsWhetherItIsComplete = true
+        await service.setFaults(faults)
+
+        do {
+            _ = try await provider.listContainer(nil, pageToken: nil)
+            XCTFail("a reply that never said whether it was complete was accepted")
+        } catch let error as ProviderError {
+            XCTAssertTrue(error.isRetryable)
+        }
+    }
+
+    // MARK: - R-006: not confusing one file for another
+
+    /// `" report.txt "` and `"report.txt"` are two different, valid S3 keys. An
+    /// XML reader that tidied whitespace merged them into one — so deleting the
+    /// item standing for the spaced name would have deleted the other file.
+    func testKeysWithSurroundingSpacesStayDistinct() async throws {
+        let service = InMemoryS3(bucket: "examplebucket", pageSize: 50)
+        let provider = make(service)
+        await service.put(" report.txt ", Data("spaced".utf8))
+        await service.put("report.txt", Data("plain".utf8))
+
+        let page = try await provider.listContainer(nil, pageToken: nil)
+        let keys = page.items.map(\.remoteID.rawValue).sorted()
+        XCTAssertEqual(keys, [" report.txt ", "report.txt"])
+        XCTAssertEqual(Set(page.items.map(\.id)).count, 2, "two different files shared one identity")
+
+        let spaced = try XCTUnwrap(page.items.first { $0.remoteID.rawValue == " report.txt " })
+        try await provider.delete(spaced.remoteID)
+        let left = await service.keys()
+        XCTAssertEqual(left, ["report.txt"], "deleting one file removed the other")
+    }
+
+    /// Rename `a` to `b`, then create a new `a`. Both files are alive, so they
+    /// must not end up claiming to be the same file.
+    func testANewFileTakingAFreedNameGetsItsOwnIdentity() async throws {
+        let service = InMemoryS3(bucket: "examplebucket", pageSize: 50)
+        let provider = make(service)
+        let first = try await provider.upload(
+            InMemoryPayload("first"), name: "a.txt", to: nil, maximumChunkBytes: 64)
+        let moved = try await provider.rename(first.remoteID, to: "b.txt")
+        let second = try await provider.upload(
+            InMemoryPayload("second"), name: "a.txt", to: nil, maximumChunkBytes: 64)
+
+        XCTAssertEqual(moved.id, first.id, "the renamed file is still the same file")
+        XCTAssertNotEqual(second.id, moved.id,
+                          "two live files ended up sharing one identity")
+    }
+
+    // MARK: - R-006: not reporting a failure as a success
+
+    /// A 200 with nothing useful in it is not proof the object was assembled.
+    func testAFinishStepWithNoConfirmationIsTreatedAsUnknownRatherThanDone() async throws {
+        let service = InMemoryS3(bucket: "examplebucket")
+        var faults = InMemoryS3.Faults()
+        faults.completeReturnsAnEmptyBody = true
+        await service.setFaults(faults)
+        let provider = make(service, planner: S3MultipartPlanner(multipartThresholdBytes: 1024))
+
+        do {
+            _ = try await provider.upload(
+                InMemoryPayload(Data(repeating: 9, count: 20_000)),
+                name: "unconfirmed.bin", to: nil, maximumChunkBytes: 4096)
+            XCTFail("an unconfirmed upload was reported as finished")
+        } catch let error as ProviderError {
+            XCTAssertTrue(error.requiresReconciliation)
+            XCTAssertFalse(error.isRetryable)
+        }
+    }
+
+    // MARK: - R-006: untrusted replies
+
+    /// A reply saying the last byte is the largest number a computer can hold
+    /// must not crash the application while working out "the byte after that".
+    func testAnAbsurdContentRangeIsRejectedRatherThanCrashing() {
+        XCTAssertNil(S3Provider.servedRange(from: "bytes 0-9223372036854775807/*"))
+        XCTAssertNil(S3Provider.servedRange(from: "nonsense"))
+        XCTAssertNil(S3Provider.servedRange(from: "bytes 5-1/10"))
+        XCTAssertEqual(S3Provider.servedRange(from: "bytes 2-5/11"),
+                       ByteRange(lowerBound: 2, upperBound: 6))
+    }
+
+    // MARK: - R-006: only claiming a checksum we actually have
+
+    /// A file sent in one piece gets a real end-to-end fingerprint, which S3
+    /// checks and echoes back. That is the one checksum worth reporting.
+    func testAOnePieceUploadCarriesAFingerprintS3Agreed() async throws {
+        let service = InMemoryS3(bucket: "examplebucket")
+        let provider = make(service)
+        let payload = Data("verify me".utf8)
+        let item = try await provider.upload(
+            InMemoryPayload(payload), name: "verified.txt", to: nil, maximumChunkBytes: 64)
+
+        let expected = Data(SHA256.hash(data: payload)).base64EncodedString()
+        XCTAssertEqual(item.remoteChecksum, expected)
+
+        // A listing cannot report one, and must not invent one from the ETag —
+        // an encrypted object's ETag has no dash either and is not a content
+        // fingerprint at all.
+        let page = try await provider.listContainer(nil, pageToken: nil)
+        XCTAssertNil(page.items.first?.remoteChecksum)
     }
 }

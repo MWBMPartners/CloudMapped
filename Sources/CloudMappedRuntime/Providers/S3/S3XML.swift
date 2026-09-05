@@ -41,11 +41,25 @@ struct S3XMLNode: Sendable {
     /// a listing's entries and a multi-part upload's parts are both sequences.
     func all(_ name: String) -> [S3XMLNode] { children.filter { $0.name == name } }
 
-    /// The text of the first child with this name.
+    /// The text of the first child with this name, EXACTLY as it appeared.
+    ///
+    /// Exactly is the important word. An object key of `" report.txt "` is a
+    /// different object from `"report.txt"`, and both are valid. An earlier
+    /// version tidied the whitespace off every value, which merged the two into
+    /// one — so deleting the item that stood for the spaced name would have
+    /// deleted the other file instead. Cross-review R-006 (finding 3).
     func value(_ name: String) -> String? { first(name)?.text }
 
+    /// The same, with surrounding whitespace removed.
+    ///
+    /// For values where whitespace is only formatting: `true`/`false` flags,
+    /// numbers, timestamps. Never for a key or a prefix.
+    func tidyValue(_ name: String) -> String? {
+        value(name)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The text of the first child with this name, read as a whole number.
-    func integer(_ name: String) -> Int64? { value(name).flatMap(Int64.init) }
+    func integer(_ name: String) -> Int64? { tidyValue(name).flatMap(Int64.init) }
 }
 
 enum S3XML {
@@ -91,8 +105,9 @@ enum S3XML {
 
         func parser(_ parser: XMLParser, didEndElement name: String,
                     namespaceURI: String?, qualifiedName: String?) {
-            guard var finished = stack.popLast() else { return }
-            finished.text = finished.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let finished = stack.popLast() else { return }
+            // The text is kept exactly as it arrived. See `value(_:)` above for
+            // why tidying it here was a data-loss defect.
             if stack.isEmpty {
                 root = finished
             } else {

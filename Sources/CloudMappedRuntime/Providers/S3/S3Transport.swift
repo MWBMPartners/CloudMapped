@@ -64,7 +64,7 @@ public protocol HTTPSending: Sendable {
     /// small replies and uses ``send(_:body:)``.
     func stream(
         _ request: S3Request, body: Data
-    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>)
+    ) async throws -> (reply: HTTPReply, bytes: ByteChunks)
 }
 
 public extension HTTPSending {
@@ -75,13 +75,9 @@ public extension HTTPSending {
     /// The real sender overrides this.
     func stream(
         _ request: S3Request, body: Data
-    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+    ) async throws -> (reply: HTTPReply, bytes: ByteChunks) {
         let reply = try await send(request, body: body)
-        let payload = reply.body
-        return (reply, AsyncThrowingStream { continuation in
-            if !payload.isEmpty { continuation.yield(payload) }
-            continuation.finish()
-        })
+        return (reply, ByteChunks.of(reply.body, inPiecesOfAtMost: 64 * 1024))
     }
 }
 
@@ -152,13 +148,13 @@ public struct S3Transport: Sendable {
         operation: ProviderOperation,
         item: RemoteItemID? = nil,
         at date: Date
-    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+    ) async throws -> (reply: HTTPReply, bytes: ByteChunks) {
         let request = builder.build(
             method: method, key: key, query: query, payload: Data(),
             extraHeaders: extraHeaders, credentials: credentials, at: date)
 
         let reply: HTTPReply
-        let bytes: AsyncThrowingStream<Data, Error>
+        let bytes: ByteChunks
         do {
             (reply, bytes) = try await sender.stream(request, body: Data())
         } catch let error as ProviderError {
@@ -253,9 +249,14 @@ public struct URLSessionSender: HTTPSending {
     /// Apple hands bytes over one at a time; they are gathered into pieces of a
     /// fixed size before being passed on, because yielding a single byte at a
     /// time would be correct but painfully slow.
+    ///
+    /// Nothing is read until the caller asks for the next piece. An earlier
+    /// version ran the reading on its own and queued whatever the caller had not
+    /// taken yet, which for a slow reader meant the whole file ended up in
+    /// memory — the exact thing §67 forbids. Cross-review R-006 (finding 8).
     public func stream(
         _ request: S3Request, body: Data
-    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+    ) async throws -> (reply: HTTPReply, bytes: ByteChunks) {
         var urlRequest = URLRequest(url: request.url)
         urlRequest.httpMethod = request.method
         for (name, value) in request.headers {
@@ -275,33 +276,89 @@ public struct URLSessionSender: HTTPSending {
         // putting a partial one in would invite code to judge the reply on it.
         let reply = HTTPReply(status: http.statusCode, headers: headers, body: Data())
 
-        let pieces = AsyncThrowingStream<Data, Error> { continuation in
-            let task = Task {
-                do {
-                    var buffer = Data()
-                    buffer.reserveCapacity(Self.pieceBytes)
-                    for try await byte in asyncBytes {
-                        buffer.append(byte)
-                        if buffer.count >= Self.pieceBytes {
-                            continuation.yield(buffer)
-                            buffer.removeAll(keepingCapacity: true)
-                        }
-                    }
-                    if !buffer.isEmpty { continuation.yield(buffer) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            // Cancelling the reader when nobody is listening any more is what
-            // makes §68's "a download can be cancelled" true rather than a claim.
-            continuation.onTermination = { _ in task.cancel() }
-        }
-        return (reply, pieces)
+        // One reader, shared by every iteration, because a network body can only
+        // be read once. A second iteration finds it already finished, which is
+        // the truth rather than a silently empty answer.
+        let reader = AsyncBytesReader(asyncBytes, pieceBytes: Self.pieceBytes)
+        return (reply, ByteChunks { { try await reader.nextPiece() } })
     }
 
     /// How much is gathered before passing bytes on. 64 KiB is the usual
     /// compromise: small enough to keep memory flat, large enough that the
     /// per-piece overhead disappears.
     private static let pieceBytes = 64 * 1024
+}
+
+/// Gathers Apple's one-byte-at-a-time delivery into usable pieces, and only
+/// when asked.
+///
+/// An actor because the reading position must not be shared by two callers at
+/// once — two readers advancing the same connection would each get half a file
+/// and neither would notice.
+/// Gathers Apple's one-byte-at-a-time delivery into usable pieces, and only
+/// when asked.
+///
+/// A network body can be read exactly once, by exactly one reader, and reading
+/// the next byte is a mutating operation on a value that has to survive across
+/// waiting. That combination does not fit an actor: Swift will not let a
+/// mutating call be made on an actor's own storage across a suspension point,
+/// because it cannot prove nobody else got in.
+///
+/// So this takes responsibility for it explicitly. A flag says whether somebody
+/// is already reading, and a second reader is refused rather than allowed to
+/// interleave — which would give each of them half a file and tell neither.
+private final class AsyncBytesReader: @unchecked Sendable {
+    private var iterator: URLSession.AsyncBytes.AsyncIterator
+    private let pieceBytes: Int
+    private let lock = NSLock()
+    private var busy = false
+    private var finished = false
+
+    init(_ bytes: URLSession.AsyncBytes, pieceBytes: Int) {
+        self.iterator = bytes.makeAsyncIterator()
+        self.pieceBytes = pieceBytes
+    }
+
+    func nextPiece() async throws -> Data? {
+        guard try claim() else { return nil }
+        defer { release() }
+
+        var piece = Data()
+        piece.reserveCapacity(pieceBytes)
+        while piece.count < pieceBytes {
+            // Checked every byte-gathering round, so cancelling a download stops
+            // reading promptly rather than at the end of the file — which is
+            // what makes §68's "a download can be cancelled" true rather than a
+            // claim.
+            try Task.checkCancellation()
+            guard let byte = try await iterator.next() else {
+                markFinished()
+                break
+            }
+            piece.append(byte)
+        }
+        return piece.isEmpty ? nil : piece
+    }
+
+    // The three little steps below are deliberately NOT async. A lock must not
+    // be taken across waiting — the thread that took it may not be the thread
+    // that comes back — and Swift now refuses to compile that mistake.
+
+    /// Takes the reader, or says there is nothing left. Throws if somebody else
+    /// already has it.
+    private func claim() throws -> Bool {
+        try lock.withLock {
+            if busy {
+                throw ProviderError.integrityFailure(
+                    detail: "two readers tried to take from one download at the same time; "
+                        + "each would have received part of the file and neither would know")
+            }
+            if finished { return false }
+            busy = true
+            return true
+        }
+    }
+
+    private func release() { lock.withLock { busy = false } }
+    private func markFinished() { lock.withLock { finished = true } }
 }

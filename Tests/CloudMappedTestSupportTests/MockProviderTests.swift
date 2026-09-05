@@ -575,11 +575,7 @@ private struct TruncatingPayload: PayloadSource {
     let actual: Int
     var totalBytes: Int64? { Int64(claimed) }
 
-    func chunks(ofAtMost maxBytes: Int) -> AsyncThrowingStream<Data, Error> {
-        let n = actual
-        return AsyncThrowingStream { c in
-            c.yield(Data(repeating: 0, count: n))
-            c.finish()
-        }
+    func chunks(ofAtMost maxBytes: Int) -> ByteChunks {
+        ByteChunks.of(Data(repeating: 0, count: actual), inPiecesOfAtMost: Swift.max(1, maxBytes))
     }
 }

@@ -63,6 +63,19 @@ actor InMemoryS3: HTTPSending {
         var deleteAfterCopyFails = false
         /// Fail every part upload, so the abandon-the-leftovers path runs.
         var partUploadFails = false
+        /// Answer the "finish this upload" call with 200 and nothing useful in
+        /// it — what a broken intermediary looks like.
+        var completeReturnsAnEmptyBody = false
+        /// Say there is more to list, but give nothing to continue from.
+        var listingClaimsMoreButGivesNoToken = false
+        /// Leave out the "is that everything?" field altogether.
+        var listingOmitsWhetherItIsComplete = false
+        /// Report an enormous size, so the too-big-to-rename path can be tested
+        /// without allocating five gigabytes.
+        var pretendEveryObjectIsHuge = false
+        /// Somebody else replaces the original in the moment between the copy
+        /// and the delete.
+        var somebodyElseChangesTheSourceAfterACopy = false
         init() {}
     }
 
@@ -121,21 +134,49 @@ actor InMemoryS3: HTTPSending {
         switch request.method {
         case "GET" where key.isEmpty:
             return list(query: query)
+        case "HEAD":
+            guard let object = objects[key] else { return Self.failure(404, "NoSuchKey") }
+            // A HEAD carries the headers and no body, exactly as the real one does.
+            return HTTPReply(status: 200, headers: [
+                "ETag": "\"\(object.etag)\"",
+                "Content-Length": faults.pretendEveryObjectIsHuge
+                    ? "\(6 * 1024 * 1024 * 1024)" : "\(object.bytes.count)",
+                "Last-Modified": object.lastModified,
+            ])
         case "GET":
             return get(key: key, range: request.headers["Range"])
         case "POST" where query["uploads"] != nil:
-            return beginMultipart(key: key)
+            return beginMultipart(key: key, refuseIfPresent: request.headers["If-None-Match"] == "*")
         case "POST" where query["uploadId"] != nil:
             return completeMultipart(uploadID: query["uploadId"]!, body: body)
         case "PUT" where query["uploadId"] != nil:
             return uploadPart(uploadID: query["uploadId"]!,
                               number: Int(query["partNumber"] ?? "") ?? 0, body: body)
         case "PUT" where request.headers["x-amz-copy-source"] != nil:
-            return copy(from: request.headers["x-amz-copy-source"]!, to: key)
+            return copy(from: request.headers["x-amz-copy-source"]!, to: key,
+                        onlyIfSourceIs: request.headers["x-amz-copy-source-if-match"],
+                        onlyIfDestinationIsEmpty: request.headers["If-None-Match"] == "*")
         case "PUT":
+            // "Only write this if there is nothing there." The real service
+            // answers 412 when something is, and so must this — otherwise the
+            // test for not overwriting somebody's file would pass whether the
+            // header were sent or not.
+            if request.headers["If-None-Match"] == "*", objects[key] != nil {
+                return Self.failure(412, "PreconditionFailed")
+            }
             objects[key] = Self.store(body)
-            return HTTPReply(status: 200, headers: ["ETag": "\"\(objects[key]!.etag)\"",
-                                                    "Date": objects[key]!.lastModified])
+            var headers = ["ETag": "\"\(objects[key]!.etag)\"", "Date": objects[key]!.lastModified]
+            // The real service checks the fingerprint it was given and refuses
+            // the write if it disagrees, then echoes it back on success.
+            if let claimed = request.headers["x-amz-checksum-sha256"] {
+                let actual = Data(SHA256.hash(data: body)).base64EncodedString()
+                guard claimed == actual else {
+                    objects.removeValue(forKey: key)
+                    return Self.failure(400, "BadDigest")
+                }
+                headers["x-amz-checksum-sha256"] = actual
+            }
+            return HTTPReply(status: 200, headers: headers)
         case "DELETE" where query["uploadId"] != nil:
             uploads.removeValue(forKey: query["uploadId"]!)
             return HTTPReply(status: 204)
@@ -189,7 +230,9 @@ actor InMemoryS3: HTTPSending {
         var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult>"
         xml += "<Name>\(bucket)</Name><Prefix>\(S3XML.escape(prefix))</Prefix>"
         xml += "<KeyCount>\(page.count)</KeyCount><MaxKeys>\(pageSize)</MaxKeys>"
-        xml += "<IsTruncated>\(truncated)</IsTruncated>"
+        if !faults.listingOmitsWhetherItIsComplete {
+            xml += "<IsTruncated>\(truncated || faults.listingClaimsMoreButGivesNoToken)</IsTruncated>"
+        }
         for entry in page {
             if entry.isFolder {
                 xml += "<CommonPrefixes><Prefix>\(S3XML.escape(entry.key))</Prefix></CommonPrefixes>"
@@ -200,7 +243,7 @@ actor InMemoryS3: HTTPSending {
                 xml += "<LastModified>\(object.lastModified)</LastModified></Contents>"
             }
         }
-        if truncated, let last = page.last {
+        if truncated, !faults.listingClaimsMoreButGivesNoToken, let last = page.last {
             xml += "<NextContinuationToken>\(Self.encodeToken(last.key))</NextContinuationToken>"
         }
         xml += "</ListBucketResult>"
@@ -234,21 +277,46 @@ actor InMemoryS3: HTTPSending {
             body: slice)
     }
 
-    private func copy(from source: String, to key: String) -> HTTPReply {
+    private func copy(
+        from source: String, to key: String,
+        onlyIfSourceIs expectedETag: String?, onlyIfDestinationIsEmpty: Bool
+    ) -> HTTPReply {
         if faults.copyFails { return Self.failure(403, "AccessDenied") }
         var from = source.removingPercentEncoding ?? source
         if from.hasPrefix("/") { from.removeFirst() }
         if from.hasPrefix(bucket + "/") { from = String(from.dropFirst(bucket.count + 1)) }
         guard let object = objects[from] else { return Self.failure(404, "NoSuchKey") }
-        objects[key] = object
-        let xml = "<CopyObjectResult><ETag>&quot;\(object.etag)&quot;</ETag>"
-            + "<LastModified>\(Self.timestamp(offsetBy: 1))</LastModified></CopyObjectResult>"
+        if onlyIfDestinationIsEmpty, objects[key] != nil {
+            return Self.failure(412, "PreconditionFailed")
+        }
+        if let expectedETag {
+            let quoted = "\"\(object.etag)\""
+            guard expectedETag == quoted || expectedETag == object.etag else {
+                return Self.failure(412, "PreconditionFailed")
+            }
+        }
+        // A copy is a fresh single-request write, so the destination gets a
+        // fingerprint of its CONTENT. For an ordinary file that is the same
+        // value the source had. For one that was uploaded in pieces it is NOT,
+        // because the source's marker was a fingerprint of the pieces. Modelling
+        // that faithfully is the point: an earlier version of this stand-in
+        // simply carried the source's marker across, which hid the fact that a
+        // real rename changes it. R-006 (finding 10).
+        let copied = Object(bytes: object.bytes, etag: Self.md5(object.bytes),
+                            lastModified: Self.timestamp(offsetBy: 1))
+        objects[key] = copied
+        if faults.somebodyElseChangesTheSourceAfterACopy {
+            objects[from] = Self.store(Data("somebody else's newly saved work".utf8))
+        }
+        let xml = "<CopyObjectResult><ETag>&quot;\(copied.etag)&quot;</ETag>"
+            + "<LastModified>\(copied.lastModified)</LastModified></CopyObjectResult>"
         return HTTPReply(status: 200, body: Data(xml.utf8))
     }
 
     // MARK: - Multi-part
 
-    private func beginMultipart(key: String) -> HTTPReply {
+    private func beginMultipart(key: String, refuseIfPresent: Bool) -> HTTPReply {
+        if refuseIfPresent, objects[key] != nil { return Self.failure(412, "PreconditionFailed") }
         let id = "upload-\(nextUploadNumber)"
         nextUploadNumber += 1
         uploads[id] = PendingUpload(key: key)
@@ -268,6 +336,10 @@ actor InMemoryS3: HTTPSending {
 
     private func completeMultipart(uploadID: String, body: Data) -> HTTPReply {
         guard let upload = uploads[uploadID] else { return Self.failure(404, "NoSuchUpload") }
+        if faults.completeReturnsAnEmptyBody {
+            uploads.removeValue(forKey: uploadID)
+            return HTTPReply(status: 200)
+        }
         if faults.completeReturnsSuccessCarryingAnError {
             // The real thing does this, and it is the single most dangerous
             // reply in the whole protocol.
@@ -280,12 +352,30 @@ actor InMemoryS3: HTTPSending {
         guard let listed = S3XML.parse(body)?.all("Part"), !listed.isEmpty else {
             return Self.failure(400, "MalformedXML")
         }
+        // The real service is strict about all three of these, and a stand-in
+        // that is not lets code pass here and fail against Amazon. R-006
+        // (finding 15).
         var assembled = Data()
         var fingerprints = Data()
-        for part in listed {
+        var previousNumber = 0
+        for (position, part) in listed.enumerated() {
             guard let number = part.integer("PartNumber"),
                   let piece = upload.parts[Int(number)] else {
                 return Self.failure(400, "InvalidPart")
+            }
+            // Pieces must be listed in ascending order.
+            guard Int(number) > previousNumber else { return Self.failure(400, "InvalidPartOrder") }
+            previousNumber = Int(number)
+            // The fingerprint quoted must match what was actually stored.
+            let stored = "\"\(Self.md5(piece))\""
+            let quoted = part.tidyValue("ETag") ?? ""
+            guard quoted == stored || quoted == Self.md5(piece) else {
+                return Self.failure(400, "InvalidPart")
+            }
+            // Every piece but the last must be at least 5 MiB.
+            let isLast = position == listed.count - 1
+            if !isLast, piece.count < 5 * 1024 * 1024 {
+                return Self.failure(400, "EntityTooSmall")
             }
             assembled.append(piece)
             fingerprints.append(Data(Insecure.MD5.hash(data: piece)))

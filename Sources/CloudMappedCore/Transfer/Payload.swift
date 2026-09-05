@@ -42,6 +42,84 @@ public struct ByteRange: Sendable, Hashable, CustomStringConvertible {
     public var description: String { "\(lowerBound)..<\(upperBound)" }
 }
 
+/// A sequence of byte pieces that produces each one only when asked.
+///
+/// WHY THIS EXISTS RATHER THAN THE OBVIOUS ALTERNATIVE
+///   Swift's `AsyncThrowingStream` is the usual way to hand bytes over, and it
+///   was used here first. It has a trap. The side producing the bytes runs on
+///   its own and keeps going whether or not anybody is reading; anything not yet
+///   collected piles up in an unlimited queue. For a download that is read more
+///   slowly than it arrives — because it is being written to disk, or hashed, or
+///   the consumer is paused — the queue grows to the size of the whole file.
+///
+///   That defeats §67 exactly. The promise is that a large file never has to fit
+///   in memory, and a hidden unlimited queue quietly breaks it. Cross-review
+///   R-006 (finding 8) caught it.
+///
+///   This type has no queue at all. Nothing is produced until the reader asks
+///   for the next piece, so the memory in use is one piece, and the reader
+///   chooses how big a piece is.
+///
+/// ITERATING TWICE
+///   Whether that works depends on where the bytes come from. A block of memory
+///   can be read again; a live network connection cannot, and a second reading
+///   of one will find nothing left. Anything relying on re-reading must say so
+///   about its own source.
+public struct ByteChunks: AsyncSequence, Sendable {
+    public typealias Element = Data
+
+    /// Makes a fresh reader. Called once per iteration, so each reader has its
+    /// own position rather than sharing one.
+    private let makeReader: @Sendable () -> @Sendable () async throws -> Data?
+
+    public init(_ makeReader: @escaping @Sendable () -> @Sendable () async throws -> Data?) {
+        self.makeReader = makeReader
+    }
+
+    /// A sequence that produces nothing.
+    public static let empty = ByteChunks { { nil } }
+
+    /// Reads a block of memory in pieces of at most `maxBytes`.
+    public static func of(_ data: Data, inPiecesOfAtMost maxBytes: Int) -> ByteChunks {
+        ByteChunks {
+            let position = Position()
+            return {
+                // A non-positive bound is a caller error, not something to
+                // silently reinterpret as 1 — quietly changing it violates the
+                // contract the parameter states (R-004 finding 15).
+                guard maxBytes > 0 else {
+                    throw ProviderError.itemTooLarge(limitInBytes: Int64(maxBytes))
+                }
+                return position.take(upTo: maxBytes, from: data)
+            }
+        }
+    }
+
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        let read: @Sendable () async throws -> Data?
+        public mutating func next() async throws -> Data? { try await read() }
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(read: makeReader()) }
+
+    /// Where one reader has got to. A small locked box rather than an actor,
+    /// because taking the next slice of a block of memory is not worth an
+    /// asynchronous hop.
+    private final class Position: @unchecked Sendable {
+        private let lock = NSLock()
+        private var offset = 0
+
+        func take(upTo maxBytes: Int, from data: Data) -> Data? {
+            lock.lock(); defer { lock.unlock() }
+            guard offset < data.count else { return nil }
+            let end = Swift.min(offset + maxBytes, data.count)
+            let piece = data.subdata(in: offset..<end)
+            offset = end
+            return piece
+        }
+    }
+}
+
 /// A source of bytes that can be read in bounded pieces.
 ///
 /// Deliberately a protocol rather than a buffer: a source may be a file on
@@ -58,7 +136,7 @@ public protocol PayloadSource: Sendable {
     /// The bound is the caller's, not the source's: the transfer engine decides
     /// how much memory it is prepared to hold, which is what makes §67's
     /// guarantee a property of the system rather than a hope about each provider.
-    func chunks(ofAtMost maxBytes: Int) -> AsyncThrowingStream<Data, Error>
+    func chunks(ofAtMost maxBytes: Int) -> ByteChunks
 }
 
 /// Bytes arriving from a provider (§68).
@@ -69,9 +147,9 @@ public struct PayloadStream: Sendable {
     /// may legitimately return a different range from the one asked for, and
     /// silently assuming otherwise corrupts a resumed transfer.
     public let servedRange: ByteRange?
-    public let bytes: AsyncThrowingStream<Data, Error>
+    public let bytes: ByteChunks
 
-    public init(totalBytes: Int64?, servedRange: ByteRange? = nil, bytes: AsyncThrowingStream<Data, Error>) {
+    public init(totalBytes: Int64?, servedRange: ByteRange? = nil, bytes: ByteChunks) {
         self.totalBytes = totalBytes
         self.servedRange = servedRange
         self.bytes = bytes
@@ -109,23 +187,7 @@ public struct InMemoryPayload: PayloadSource {
     public init(_ data: Data) { self.data = data }
     public init(_ string: String) { self.data = Data(string.utf8) }
 
-    public func chunks(ofAtMost maxBytes: Int) -> AsyncThrowingStream<Data, Error> {
-        let payload = data
-        return AsyncThrowingStream { continuation in
-            // A non-positive bound is a caller error, not something to silently
-            // reinterpret as 1 — quietly changing it violates the contract the
-            // parameter states (R-004 finding 15).
-            guard maxBytes > 0 else {
-                continuation.finish(throwing: ProviderError.itemTooLarge(limitInBytes: Int64(maxBytes)))
-                return
-            }
-            var offset = 0
-            while offset < payload.count {
-                let end = Swift.min(offset + maxBytes, payload.count)
-                continuation.yield(payload.subdata(in: offset..<end))
-                offset = end
-            }
-            continuation.finish()
-        }
+    public func chunks(ofAtMost maxBytes: Int) -> ByteChunks {
+        ByteChunks.of(data, inPiecesOfAtMost: maxBytes)
     }
 }

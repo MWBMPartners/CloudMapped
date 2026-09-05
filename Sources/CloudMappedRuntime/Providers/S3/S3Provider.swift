@@ -39,6 +39,7 @@
 // =============================================================================
 
 import Foundation
+import CryptoKit
 import CloudMappedCore
 
 /// Everything needed to talk to one bucket as one account.
@@ -147,25 +148,53 @@ public struct S3Provider: StorageProvider {
 
         var items: [RemoteItem] = []
         for entry in root.all("Contents") {
-            guard let key = entry.value("Key"), !key.isEmpty else { continue }
+            // An entry with no key is a malformed reply, not an entry to skip.
+            // Skipping it makes a file that exists look absent, and a sync that
+            // propagates deletions would act on that (R-006 finding 5).
+            guard let key = entry.value("Key"), !key.isEmpty else {
+                throw ProviderError.transient(underlying: "a listing entry arrived without a key")
+            }
             // The marker object for a folder is not a file in that folder.
             if key == prefix { continue }
             items.append(await record(
                 key: key, kind: key.hasSuffix("/") ? .container : .file,
                 size: entry.integer("Size"),
                 etag: entry.value("ETag"),
-                lastModified: entry.value("LastModified")))
+                lastModified: entry.tidyValue("LastModified")))
         }
         for folder in root.all("CommonPrefixes") {
-            guard let key = folder.value("Prefix"), !key.isEmpty, key != prefix else { continue }
+            guard let key = folder.value("Prefix"), !key.isEmpty else {
+                throw ProviderError.transient(underlying: "a listing folder arrived without a name")
+            }
+            if key == prefix { continue }
             items.append(await record(key: key, kind: .container, size: nil, etag: nil, lastModified: nil))
         }
 
-        // S3 sends a continuation token even on a complete listing sometimes;
-        // `IsTruncated` is the authority on whether there is more.
-        let truncated = root.value("IsTruncated")?.lowercased() == "true"
-        let next = truncated ? root.value("NextContinuationToken") : nil
-        return ItemPage(items: items, nextPageToken: next?.isEmpty == false ? next : nil)
+        // WHETHER THERE IS MORE TO COME IS THE MOST DANGEROUS FIELD HERE.
+        //
+        // Getting it wrong in the "no more" direction makes a partial listing
+        // look like a complete one. Everything not on the page then appears to
+        // have been deleted, and a sync that propagates deletions would delete
+        // it locally. So anything unclear is treated as a failure rather than as
+        // an ending. Cross-review R-006 (finding 5).
+        let next = root.value("NextContinuationToken")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        switch root.tidyValue("IsTruncated")?.lowercased() {
+        case "true":
+            guard let next, !next.isEmpty else {
+                throw ProviderError.transient(
+                    underlying: "S3 said there was more to list but did not say where to continue; "
+                        + "treating this as a finished listing would make existing files look deleted")
+            }
+            return ItemPage(items: items, nextPageToken: next)
+        case "false":
+            return ItemPage(items: items, nextPageToken: nil)
+        default:
+            // Every real ListObjectsV2 reply carries this. Its absence means we
+            // are not reading what we think we are reading.
+            throw ProviderError.transient(
+                underlying: "a listing reply did not say whether it was complete")
+        }
     }
 
     // MARK: - Upload
@@ -191,23 +220,53 @@ public struct S3Provider: StorageProvider {
         switch planned(for: source) {
         case .single:
             return try await uploadInOnePiece(source, key: key, maximumChunkBytes: maximumChunkBytes)
-        case .multipart:
-            return try await uploadInParts(source, key: key, maximumChunkBytes: maximumChunkBytes)
+        case let .multipart(partBytes):
+            return try await uploadInParts(
+                source, key: key, maximumChunkBytes: maximumChunkBytes, partBytes: partBytes)
         }
     }
 
-    private enum Approach { case single, multipart }
+    private enum Approach { case single, multipart(partBytes: Int) }
 
-    /// Whether this upload goes in one piece or many.
+    /// Whether this upload goes in one piece or many, and how big the pieces are.
     ///
     /// An unknown size always goes multi-part. A source that will not say how
     /// big it is could be any size at all, and the one-piece path has to hold
     /// the whole thing in memory — so guessing "probably small" is how a machine
     /// runs out of memory on someone else's file.
+    ///
+    /// The piece size comes from the planner when the size is known, because the
+    /// planner is what knows S3 allows at most 10,000 pieces and grows them to
+    /// suit. An earlier version threw that away and used a fixed 5 MiB floor, so
+    /// a 60 GiB file uploaded 48 GiB and then failed at piece 10,001 — after
+    /// nearly all the work was done. Cross-review R-006 (finding 12).
     private func planned(for source: any PayloadSource) -> Approach {
-        guard let total = source.totalBytes else { return .multipart }
-        if case .success(.single) = planner.plan(size: total) { return .single }
-        return .multipart
+        let floor = Int(S3MultipartPlanner.minimumPartBytes)
+        guard let total = source.totalBytes else {
+            return .multipart(partBytes: max(Int(planner.partSizeBytes), floor))
+        }
+        switch planner.plan(size: total) {
+        case .success(.single):
+            return .single
+        case let .success(.multipart(parts)):
+            return .multipart(partBytes: max(Int(parts.first?.size ?? planner.partSizeBytes), floor))
+        case .failure:
+            // The planner cannot express this upload. Attempting it anyway would
+            // fail at the provider after the bytes had been sent, so let the
+            // largest piece size S3 allows have a go and fail early if not.
+            return .multipart(partBytes: Int(S3MultipartPlanner.maximumPartBytes))
+        }
+    }
+
+    /// The header that says "only write this if there is nothing there already".
+    ///
+    /// Without it, uploading a file called `report.txt` silently replaces any
+    /// existing `report.txt`, and in a bucket without versioning the previous
+    /// contents are simply gone. `StorageProvider.upload` is documented as
+    /// creating a NEW item, so replacing one is not what was asked for.
+    /// Cross-review R-006 (finding 1).
+    private var refuseToOverwrite: [String: String] {
+        connection.endpoint.honoursConditionalWrites ? ["If-None-Match": "*"] : [:]
     }
 
     private func uploadInOnePiece(
@@ -223,29 +282,41 @@ public struct S3Provider: StorageProvider {
             }
             body.append(chunk)
         }
+        // Hand S3 a fingerprint of what we are sending, so it can refuse the
+        // upload if the bytes were damaged on the way. This is free: the
+        // signature already needs the same fingerprint. It also gives us the
+        // one checksum we can honestly report, because S3 echoes it back only
+        // if it agrees (§70).
+        var headers = refuseToOverwrite
+        let fingerprint = Data(SHA256.hash(data: body)).base64EncodedString()
+        headers["x-amz-checksum-sha256"] = fingerprint
+
         let reply = try await perform(
-            method: "PUT", key: key, body: body, operation: .upload, item: RemoteItemID(key))
+            method: "PUT", key: key, body: body, extraHeaders: headers,
+            operation: .upload, item: RemoteItemID(key))
         return await record(
             key: key, kind: .file, size: Int64(body.count),
-            etag: reply.header("ETag"), lastModified: reply.header("Date"))
+            etag: reply.header("ETag"), lastModified: reply.header("Date"),
+            checksum: reply.header("x-amz-checksum-sha256"))
     }
 
     private func uploadInParts(
-        _ source: any PayloadSource, key: String, maximumChunkBytes: Int
+        _ source: any PayloadSource, key: String, maximumChunkBytes: Int, partBytes: Int
     ) async throws -> RemoteItem {
         let item = RemoteItemID(key)
         let start = try await perform(
-            method: "POST", key: key, query: [("uploads", "")], operation: .upload, item: item)
-        guard let uploadID = S3XML.parse(start.body)?.value("UploadId"), !uploadID.isEmpty else {
+            method: "POST", key: key, query: [("uploads", "")],
+            extraHeaders: refuseToOverwrite, operation: .upload, item: item)
+        guard let uploadID = S3XML.parse(start.body)?.tidyValue("UploadId"), !uploadID.isEmpty else {
             throw ProviderError.transient(underlying: "S3 did not return an upload identifier")
         }
 
-        // S3 refuses any part below 5 MiB except the last one. That is a floor
-        // the caller cannot go under, so a caller asking for smaller pieces gets
-        // the floor — stated here rather than silently substituted, because a
-        // caller that set a small bound to protect memory deserves to know the
-        // real figure is 5 MiB.
-        let partBytes = Int(max(Int64(maximumChunkBytes), S3MultipartPlanner.minimumPartBytes))
+        // S3 refuses any piece below 5 MiB except the last one, so that is a
+        // floor the caller cannot go under. A caller that asked for smaller
+        // pieces to protect memory deserves to know the real figure is 5 MiB,
+        // which is why the floor is applied where the size is decided rather
+        // than hidden here.
+        let pieceBytes = max(partBytes, Int(S3MultipartPlanner.minimumPartBytes))
 
         var finished: [(number: Int, etag: String)] = []
         var pending = Data()
@@ -253,13 +324,19 @@ public struct S3Provider: StorageProvider {
         var total: Int64 = 0
 
         func sendOnePart(_ payload: Data) async throws {
+            // Checked BEFORE sending, so a file that ends exactly on the
+            // ten-thousandth piece is allowed. Checking afterwards rejected it,
+            // having already done all the work (R-006 finding 12).
+            guard finished.count < S3MultipartPlanner.maximumParts else {
+                throw ProviderError.itemTooLarge(limitInBytes: nil)
+            }
             let reply = try await perform(
                 method: "PUT", key: key,
                 query: [("partNumber", String(number)), ("uploadId", uploadID)],
                 body: payload, operation: .upload, item: item)
             guard let etag = reply.header("ETag"), !etag.isEmpty else {
                 throw ProviderError.integrityFailure(
-                    detail: "S3 accepted part \(number) without saying what it stored")
+                    detail: "S3 accepted piece \(number) without saying what it stored")
             }
             finished.append((number, etag))
             total += Int64(payload.count)
@@ -268,18 +345,16 @@ public struct S3Provider: StorageProvider {
 
         do {
             for try await chunk in source.chunks(ofAtMost: maximumChunkBytes) {
+                try Task.checkCancellation()
                 pending.append(chunk)
-                while pending.count >= partBytes {
-                    let piece = pending.prefix(partBytes)
-                    pending.removeFirst(partBytes)
+                while pending.count >= pieceBytes {
+                    let piece = pending.prefix(pieceBytes)
+                    pending.removeFirst(pieceBytes)
                     try await sendOnePart(Data(piece))
-                }
-                guard finished.count < S3MultipartPlanner.maximumParts else {
-                    throw ProviderError.itemTooLarge(limitInBytes: nil)
                 }
             }
             // The remainder, and the empty-file case: a zero-byte object still
-            // needs one part, or there is nothing for S3 to assemble.
+            // needs one piece, or there is nothing for S3 to assemble.
             if !pending.isEmpty || finished.isEmpty {
                 try await sendOnePart(pending)
             }
@@ -304,10 +379,24 @@ public struct S3Provider: StorageProvider {
             await abandon(uploadID: uploadID, key: key, because: error)
             throw error
         }
+
+        // THE REPLY HAS TO SAY THE OBJECT EXISTS, not merely fail to say it does
+        // not. A 200 with an empty body, unreadable XML, or a reply from
+        // something that is not S3 at all would otherwise be accepted as a
+        // finished upload — and the file would be recorded as safely stored
+        // when nothing had been assembled. Cross-review R-006 (finding 6).
+        guard let result = S3XML.parse(done.body), result.name == "CompleteMultipartUploadResult",
+              let assembledETag = result.tidyValue("ETag"), !assembledETag.isEmpty else {
+            throw ProviderError.indeterminate(
+                detail: "S3 answered the finish step without confirming the object was assembled; "
+                    + "check whether \(key) exists before uploading it again")
+        }
         return await record(
             key: key, kind: .file, size: total,
-            etag: S3XML.parse(done.body)?.value("ETag") ?? done.header("ETag"),
-            lastModified: done.header("Date"))
+            etag: assembledETag, lastModified: done.header("Date"),
+            // Deliberately none. A multi-part object's ETag is a fingerprint of
+            // the pieces' fingerprints, which matches nothing computed locally.
+            checksum: nil)
     }
 
     /// Tells S3 to throw away the pieces of an upload that failed.
@@ -335,9 +424,7 @@ public struct S3Provider: StorageProvider {
                 // Asking for nothing is answered with nothing. S3 has no way to
                 // express an empty range, and sending one produces a whole-object
                 // download — which is the silent-corruption case §68 warns about.
-                return PayloadStream(
-                    totalBytes: 0, servedRange: range,
-                    bytes: AsyncThrowingStream { $0.finish() })
+                return PayloadStream(totalBytes: 0, servedRange: range, bytes: .empty)
             }
             // S3's ranges include the last byte; CloudMapped's stop before it.
             // Getting this wrong by one is a corrupted resumed transfer.
@@ -362,25 +449,74 @@ public struct S3Provider: StorageProvider {
 
     // MARK: - Rename
 
+    /// Renames a file.
+    ///
+    /// S3 has no rename. This is copy-then-delete, and the order is not a
+    /// preference: a crash between the two steps leaves two copies of the file,
+    /// whereas the other order can leave none. §254 says data safety outranks
+    /// tidiness, and this is what that looks like.
+    ///
+    /// Three things guard against the ways this can go wrong, all found by
+    /// cross-review R-006:
+    ///
+    ///   - The copy is conditional on the source being the exact version we
+    ///     looked at, and on the destination being empty. So it cannot copy
+    ///     content somebody else has just replaced, and cannot land on top of a
+    ///     file that is already there.
+    ///   - Before the original is removed, it is checked again. If it changed
+    ///     while we were copying, it is LEFT ALONE — removing it would destroy
+    ///     the new content, which was never copied anywhere.
+    ///   - If the removal itself gives no answer, that is reported as an unknown
+    ///     outcome rather than a plain failure, because the rename may well have
+    ///     finished.
     public func rename(_ item: RemoteItemID, to newName: String) async throws -> RemoteItem {
         guard !newName.isEmpty, !newName.contains("/") else {
             throw ProviderError.invalidName(newName)
         }
         let oldKey = item.rawValue
+
+        // A folder in S3 is a naming convention, not a thing. Renaming one means
+        // copying every object underneath it — a long, interruptible operation
+        // that is not what this method does. Doing the file version of it would
+        // move the empty marker and silently strand the entire contents, while
+        // reporting success. Refusing is the honest answer until the real
+        // operation exists. R-006 (finding 9).
+        guard !oldKey.hasSuffix("/") else {
+            throw ProviderError.conflict(item)
+        }
+
         let folder = oldKey.contains("/")
             ? String(oldKey[oldKey.startIndex...oldKey.lastIndex(of: "/")!])
             : ""
         let newKey = folder + newName
         guard newKey != oldKey else {
-            return await record(key: oldKey, kind: .file, size: nil, etag: nil, lastModified: nil)
+            return await record(key: oldKey, kind: .file, size: nil, etag: nil,
+                                lastModified: nil, checksum: nil)
         }
 
-        // Copy first. If this fails, nothing has changed and the original is
-        // untouched — which is the whole reason it goes first.
-        let copySource = "/\(connection.endpoint.bucket)/\(oldKey)"
+        // Look at the original first, so the copy can be tied to this exact
+        // version of it.
+        let before = try await perform(method: "HEAD", key: oldKey, operation: .rename, item: item)
+        guard let sourceETag = before.header("ETag"), !sourceETag.isEmpty else {
+            throw ProviderError.transient(
+                underlying: "could not establish which version of \(oldKey) was being renamed")
+        }
+        if let size = before.header("Content-Length").flatMap(Int64.init),
+           size > S3MultipartPlanner.maximumPartBytes {
+            // One copy request cannot move an object this large; S3 requires the
+            // piece-by-piece form, which this provider does not do yet. Saying so
+            // plainly beats an HTTP 400 that the error mapping would classify as
+            // worth retrying, which would retry for ever. R-006 (finding 11).
+            throw ProviderError.itemTooLarge(limitInBytes: S3MultipartPlanner.maximumPartBytes)
+        }
+
+        var copyHeaders = refuseToOverwrite
+        copyHeaders["x-amz-copy-source"] = Self.encodeCopySource(
+            "/\(connection.endpoint.bucket)/\(oldKey)")
+        copyHeaders["x-amz-copy-source-if-match"] = sourceETag
+
         let copied = try await perform(
-            method: "PUT", key: newKey,
-            extraHeaders: ["x-amz-copy-source": Self.encodeCopySource(copySource)],
+            method: "PUT", key: newKey, extraHeaders: copyHeaders,
             operation: .rename, item: item)
 
         // A copy is another of S3's "200 OK with an error inside" calls. The
@@ -392,7 +528,14 @@ public struct S3Provider: StorageProvider {
                     + "\(newKey) may or may not exist, so check before retrying")
         }
 
-        let known = await identities.item(forKey: oldKey)
+        // Look again before removing anything. The window between the copy and
+        // this is small, but "small" is not "none", and what is at stake is
+        // somebody else's newly saved work.
+        let after = try await perform(method: "HEAD", key: oldKey, operation: .rename, item: item)
+        guard after.header("ETag") == sourceETag else {
+            throw ProviderError.conflict(item)
+        }
+
         let renamed = await identities.rename(from: oldKey, to: newKey) { previous in
             RemoteItem(
                 id: previous?.id ?? S3IdentityMap.derivedIdentity(
@@ -401,23 +544,41 @@ public struct S3Provider: StorageProvider {
                 remoteID: RemoteItemID(newKey),
                 parentRemoteID: folder.isEmpty ? nil : RemoteItemID(folder),
                 kind: .file, name: newName, sizeInBytes: previous?.sizeInBytes,
-                // The bytes did not move, so this must not either. §72: a sync
-                // that cannot tell a rename from an edit re-uploads the file.
-                contentGeneration: previous?.contentGeneration,
+                // The DESTINATION's marker, not the original's.
+                //
+                // It is tempting to carry the old one forward, on the reasoning
+                // that the bytes did not change — and for an ordinary file the
+                // two are the same value anyway, because S3's marker is a
+                // fingerprint of the content. But for a file that was uploaded
+                // in pieces the marker is a fingerprint of the pieces, and
+                // copying it produces a different one. Carrying the old value
+                // forward would then disagree with the very next listing, and
+                // the file would look changed a moment later instead of now.
+                // Recording what is actually there is the lesser evil, and it
+                // is the truth. R-006 (finding 10).
+                contentGeneration: result.tidyValue("ETag")
+                    .map { Generation($0.trimmingCharacters(in: CharacterSet(charactersIn: "\""))) }
+                    ?? previous?.contentGeneration,
                 // The name and the key both changed, so this must, or nothing
                 // downstream can tell the rename happened at all.
                 metadataGeneration: Generation(
-                    result.value("LastModified").map { "\(newKey)@\($0)" } ?? "\(newKey)@renamed"),
+                    result.tidyValue("LastModified").map { "\(newKey)@\($0)" } ?? "\(newKey)@renamed"),
                 remoteChecksum: previous?.remoteChecksum)
         }
-        _ = known
 
-        // Only now is the original removed. If this fails there are two copies,
-        // which is recoverable; the other order risks none, which is not.
+        // Only now is the original removed.
         do {
-            _ = try await perform(
-                method: "DELETE", key: oldKey, operation: .delete, item: item)
-        } catch {
+            _ = try await perform(method: "DELETE", key: oldKey, operation: .delete, item: item)
+        } catch let failure as ProviderError {
+            // An unknown outcome must stay unknown. Turning it into a plain
+            // conflict tells the caller a person needs to fix something, when in
+            // fact the rename may have completed perfectly and only the
+            // acknowledgement was lost. R-006 (finding 7).
+            if failure.requiresReconciliation {
+                throw ProviderError.indeterminate(
+                    detail: "\(newKey) was written, but whether \(oldKey) was removed is unknown; "
+                        + "check the destination rather than repeating the rename")
+            }
             throw ProviderError.conflict(RemoteItemID(oldKey))
         }
         return renamed
@@ -437,11 +598,16 @@ public struct S3Provider: StorageProvider {
         let prefix = parent.map { Self.containerPrefix(for: $0.rawValue) } ?? ""
         // The trailing slash IS the folder. Without it this is just a file.
         let key = prefix + name + "/"
+        // Deliberately NOT guarded against overwriting, unlike a file upload.
+        // The marker is an empty object whose only job is to exist, so writing
+        // it again over an identical one destroys nothing — and making
+        // "create this folder" fail because the folder is already there would
+        // be a surprising answer to a harmless request.
         let reply = try await perform(
             method: "PUT", key: key, operation: .upload, item: RemoteItemID(key))
         return await record(
             key: key, kind: .container, size: 0,
-            etag: reply.header("ETag"), lastModified: reply.header("Date"))
+            etag: reply.header("ETag"), lastModified: reply.header("Date"), checksum: nil)
     }
 
     // MARK: - Quota
@@ -475,7 +641,7 @@ public struct S3Provider: StorageProvider {
         extraHeaders: [String: String],
         operation: ProviderOperation,
         item: RemoteItemID?
-    ) async throws -> (reply: HTTPReply, bytes: AsyncThrowingStream<Data, Error>) {
+    ) async throws -> (reply: HTTPReply, bytes: ByteChunks) {
         try await transport.performStreaming(
             method: method, key: key, extraHeaders: extraHeaders,
             credentials: try await connection.credentials(),
@@ -484,7 +650,8 @@ public struct S3Provider: StorageProvider {
 
     /// Builds the record for a key, reusing whatever identity we already hold.
     private func record(
-        key: String, kind: RemoteItemKind, size: Int64?, etag: String?, lastModified: String?
+        key: String, kind: RemoteItemKind, size: Int64?, etag: String?,
+        lastModified: String?, checksum: String? = nil
     ) async -> RemoteItem {
         let tag = etag.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
         let parent = Self.parentKey(of: key)
@@ -498,12 +665,15 @@ public struct S3Provider: StorageProvider {
             // object is without changing a byte of it, and that has to be
             // visible as a metadata change or nothing downstream notices.
             metadataGeneration: Generation("\(key)@\(lastModified ?? tag ?? "unknown")"),
-            // Only when it is genuinely an MD5 of the content. S3's ETag for a
-            // multi-part object ends in "-<number of parts>" and is a
-            // fingerprint of fingerprints, which matches nothing computed
-            // locally — reporting it as a checksum would cause a false
-            // corruption alarm on every large file.
-            remoteChecksum: tag.flatMap { $0.contains("-") ? nil : $0 })
+            // ONLY a checksum S3 stated outright.
+            //
+            // An earlier version treated the ETag as one whenever it had no
+            // dash in it. That is wrong in a way that is easy to miss: a file
+            // stored in a bucket with managed encryption also has an ETag with
+            // no dash, and it is not a fingerprint of the content at all.
+            // Comparing it against a locally computed one would report perfectly
+            // good files as corrupted. R-006 (finding 13).
+            remoteChecksum: checksum)
         return await identities.remember(observed)
     }
 
@@ -541,7 +711,13 @@ public struct S3Provider: StorageProvider {
         let span = text[text.startIndex..<slash]
         let ends = span.split(separator: "-", maxSplits: 1)
         guard ends.count == 2, let low = Int64(ends[0]), let high = Int64(ends[1]) else { return nil }
-        return ByteRange(lowerBound: low, upperBound: high + 1)
+        // Checked arithmetic. A reply saying the last byte is the largest number
+        // a computer can hold would otherwise crash the whole application while
+        // working out "the byte after that" — and this value comes from a remote
+        // server, which §160 says to treat as untrusted. R-006 (finding 14).
+        let (endExclusive, overflowed) = high.addingReportingOverflow(1)
+        guard !overflowed else { return nil }
+        return ByteRange(lowerBound: low, upperBound: endExclusive)
     }
 
     /// How big the whole object is, whichever way the reply said it.

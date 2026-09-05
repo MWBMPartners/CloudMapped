@@ -189,6 +189,69 @@ public final class SQLiteStore: @unchecked Sendable {
         }
     }
 
+    // MARK: - Prepared statements
+
+    /// The raw SQLite handle, for the binding helpers in `SQLiteBinding.swift`.
+    ///
+    /// Deliberately `internal`: the handle must not escape the module, or the
+    /// lock below stops meaning anything.
+    var rawHandle: OpaquePointer? { handle }
+
+    func lastErrorMessage() -> String { String(cString: sqlite3_errmsg(handle)) }
+
+    /// Prepares a statement, binds the values, hands it to `body`, and always
+    /// finalises it.
+    ///
+    /// The lock is held for the WHOLE thing, so the statement cannot be
+    /// interleaved into another caller's transaction — the same reason
+    /// `inTransaction` holds it.
+    func withStatement<T>(
+        _ sql: String, _ values: [SQLValue],
+        _ body: (OpaquePointer?, Int) throws -> T
+    ) throws -> T {
+        lock.lock(); defer { lock.unlock() }
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw StoreError.sql("\(lastErrorMessage()) — while preparing: \(sql)")
+        }
+        defer { sqlite3_finalize(statement) }
+
+        // The count is checked rather than assumed. Binding four values into a
+        // statement with three placeholders silently leaves the fourth unused,
+        // and the row written is not the row intended.
+        let expected = Int(sqlite3_bind_parameter_count(statement))
+        guard expected == values.count else {
+            throw StoreError.sql(
+                "the statement takes \(expected) value(s) but \(values.count) were given: \(sql)")
+        }
+
+        for (offset, value) in values.enumerated() {
+            let position = Int32(offset + 1)     // SQLite counts from one
+            let status: Int32
+            switch value {
+            case let .text(text):
+                status = sqlite3_bind_text(statement, position, text, -1, SQLITE_TRANSIENT)
+            case let .integer(number):
+                status = sqlite3_bind_int64(statement, position, number)
+            case let .blob(data):
+                status = data.isEmpty
+                    ? sqlite3_bind_zeroblob(statement, position, 0)
+                    : data.withUnsafeBytes {
+                        sqlite3_bind_blob(statement, position, $0.baseAddress,
+                                          Int32(data.count), SQLITE_TRANSIENT)
+                    }
+            case .null:
+                status = sqlite3_bind_null(statement, position)
+            }
+            guard status == SQLITE_OK else {
+                throw StoreError.sql("could not bind value \(position): \(lastErrorMessage())")
+            }
+        }
+
+        return try body(statement, Int(sqlite3_column_count(statement)))
+    }
+
     // MARK: - Schema version
 
     /// SQLite's own `user_version`, used as the schema version.

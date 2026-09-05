@@ -39,6 +39,15 @@ import CloudMappedCore
 /// otherwise produce two identities for one file.
 public actor S3IdentityMap {
     private var itemsByKey: [String: RemoteItem] = [:]
+    /// Which key currently holds each identity.
+    ///
+    /// This is what stops two live files ending up as the same file. Rename
+    /// `a.txt` to `b.txt` and the identity derived from `a.txt` travels with it.
+    /// Create a NEW `a.txt` afterwards and it would derive that very same
+    /// identity again — so there would be two different files claiming to be one
+    /// file, and anything working by identity could merge or replace the wrong
+    /// one. Cross-review R-006 (finding 4).
+    private var keysByIdentity: [UUID: String] = [:]
 
     public init() {}
 
@@ -72,26 +81,45 @@ public actor S3IdentityMap {
 
     /// Records what we now know about a key.
     ///
-    /// If we already had a record, its identity wins. The whole point of this
-    /// type is that the identity outlives everything else we know about a file,
-    /// so a fresh listing must not quietly replace it.
+    /// Three cases, in order:
+    ///
+    ///   1. We already know this key. Its existing identity wins — the whole
+    ///      point of this type is that the identity outlives everything else we
+    ///      know about a file, so a fresh listing must not replace it.
+    ///   2. The identity being offered already belongs to a DIFFERENT key. A
+    ///      fresh one is minted, because two live files must never share an
+    ///      identity.
+    ///   3. Otherwise the offered identity is used as it stands.
     @discardableResult
     public func remember(_ observed: RemoteItem) -> RemoteItem {
-        guard let known = itemsByKey[observed.remoteID.rawValue], known.id != observed.id else {
-            itemsByKey[observed.remoteID.rawValue] = observed
-            return observed
+        let key = observed.remoteID.rawValue
+
+        if let known = itemsByKey[key] {
+            let reconciled = observed.withIdentity(known.id)
+            itemsByKey[key] = reconciled
+            keysByIdentity[known.id] = key
+            return reconciled
         }
-        let reconciled = observed.withIdentity(known.id)
-        itemsByKey[observed.remoteID.rawValue] = reconciled
-        return reconciled
+
+        var identity = observed.id
+        if let owner = keysByIdentity[identity], owner != key {
+            // Random rather than derived: there is nothing left to derive it
+            // from that would not collide again. It will not survive a restart,
+            // which is the same limitation the whole map has and which §155's
+            // durable tables are the answer to.
+            identity = UUID()
+        }
+        let settled = observed.withIdentity(identity)
+        itemsByKey[key] = settled
+        keysByIdentity[identity] = key
+        return settled
     }
 
     /// Moves a record from one key to another, keeping the identity.
     ///
     /// This is the operation the whole file exists for. `describe` builds the
     /// new record from the old one so the caller decides what changed — for a
-    /// rename that is the name, the key and the metadata generation, and
-    /// deliberately NOT the content generation, because the bytes did not move.
+    /// rename that is the name, the key and the metadata generation.
     public func rename(
         from oldKey: String, to newKey: String, describe: (RemoteItem?) -> RemoteItem
     ) -> RemoteItem {
@@ -100,11 +128,16 @@ public actor S3IdentityMap {
         if let previous { moved = moved.withIdentity(previous.id) }
         itemsByKey.removeValue(forKey: oldKey)
         itemsByKey[newKey] = moved
+        keysByIdentity[moved.id] = newKey
         return moved
     }
 
     /// Forgets a key, after the object behind it is gone.
-    public func forget(_ key: String) { itemsByKey.removeValue(forKey: key) }
+    public func forget(_ key: String) {
+        if let gone = itemsByKey.removeValue(forKey: key) {
+            keysByIdentity.removeValue(forKey: gone.id)
+        }
+    }
 }
 
 extension RemoteItem {
