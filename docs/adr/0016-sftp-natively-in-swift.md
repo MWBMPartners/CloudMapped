@@ -222,6 +222,39 @@ little of CloudMapped as possible. And never disable the server-identity check:
 its being a required parameter is the main reason this option won, so a
 test double that accepts anything must never exist outside a test target.
 
+## Amended 2026-09-05: the parity oracle turned out to be better than hoped
+
+The plan was to use Apple's `/usr/bin/sftp` as §28's comparison. It turns out
+macOS also ships `/usr/libexec/sftp-server` — the SERVER side — which speaks the
+protocol over a plain pipe with no network, no account and no server to set up.
+
+That is a far better oracle. The whole message layer is now driven against
+Apple's own implementation on every test run: the opening handshake, writing and
+reading a file at explicit positions, listing a folder, asking about a path with
+and without following a shortcut, both kinds of rename, and several questions
+outstanding at once answered by number.
+
+Two things it established that were previously assumptions:
+
+- The plain rename really does refuse to replace an existing file, and the
+  replacing extension really is offered by this server. That decides a product
+  behaviour, and it is now measured rather than read out of an expired draft.
+- The flag that makes a create safe really is honoured. Without it a create
+  silently replaces whatever was there.
+
+**Recorded explicitly, because it was an inference before:** D-007 governs what
+CloudMapped *ships*. It confines subprocesses to the background service and
+forbids them in the Finder extension. It says nothing about a test harness, and
+nothing in the shipped SFTP code launches anything.
+
+**One finding worth carrying forward.** The test's first attempt built paths with
+`URL.appendingPathComponent`, which puts a name through Foundation's own
+normalisation — an accent written as a letter plus a combining mark comes out as
+the single-character form. The name reaching the server was therefore not the
+name asked for, and it looked exactly as though the server had mangled it. The
+filesystem does no such thing; bytes written are bytes read back. The lesson is
+the one `SFTPFilename` already encodes: a filename must not be handed to `URL`.
+
 ## What is being done anyway, because it does not depend on the answers
 
 - A documentation contradiction found by this research and verified
