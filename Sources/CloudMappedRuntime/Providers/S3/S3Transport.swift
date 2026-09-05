@@ -1,0 +1,162 @@
+// =============================================================================
+// CloudMapped — S3Transport.swift
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+// Proprietary and confidential.
+//
+// WHAT THIS IS, IN PLAIN WORDS
+//   This is the piece that actually sends a request over the network and reads
+//   the reply. Everything else in the S3 folder works out WHAT to send; this
+//   does the sending.
+//
+// WHY IT IS A SEPARATE, SWAPPABLE PIECE
+//   Sending real network requests in a test is slow, needs an internet
+//   connection, needs a real account, and gives different answers on different
+//   days. So the sending step is defined as a small interface that something
+//   else provides. In the real app that something is Apple's networking code.
+//   In tests it is a stand-in that returns whatever reply the test wants,
+//   including failures that are hard to produce on purpose against a real
+//   service — a timeout, a rate limit, a reply that says "fine" while carrying
+//   an error inside it.
+//
+//   Without this split, the only way to test the failure handling would be to
+//   break a real S3 bucket on purpose.
+// =============================================================================
+
+import Foundation
+import CloudMappedCore
+
+/// What came back from a request.
+public struct HTTPReply: Sendable, Hashable {
+    /// The numeric status, such as 200 for success or 404 for "not found".
+    public let status: Int
+    public let headers: [String: String]
+    public let body: Data
+
+    public init(status: Int, headers: [String: String] = [:], body: Data = Data()) {
+        self.status = status
+        self.headers = headers
+        self.body = body
+    }
+
+    /// Looks a header up without caring about upper or lower case, because
+    /// servers are inconsistent about it and a case-sensitive lookup silently
+    /// finds nothing.
+    public func header(_ name: String) -> String? {
+        let wanted = name.lowercased()
+        return headers.first { $0.key.lowercased() == wanted }?.value
+    }
+}
+
+/// Something that can send a request and give back the reply.
+///
+/// Deliberately tiny. The less this interface does, the easier it is to
+/// substitute, and the more of the interesting behaviour stays in code that can
+/// be tested without a network.
+public protocol HTTPSending: Sendable {
+    func send(_ request: S3Request, body: Data) async throws -> HTTPReply
+}
+
+/// Reads S3's replies and turns them into either a result or a clear error.
+public struct S3Transport: Sendable {
+    private let sender: any HTTPSending
+    private let builder: S3RequestBuilder
+
+    public init(sender: any HTTPSending, endpoint: S3Endpoint) {
+        self.sender = sender
+        self.builder = S3RequestBuilder(endpoint: endpoint)
+    }
+
+    /// Sends a request and converts anything that went wrong into an error the
+    /// rest of CloudMapped understands.
+    ///
+    /// The important part is the last step. S3 can reply "200 OK" and still put
+    /// an error inside the reply — the "finish this multi-part upload" call does
+    /// exactly that. Checking only the status number would record a failed
+    /// upload as a successful one, which is the most damaging mistake this
+    /// layer could make.
+    public func perform(
+        method: String,
+        key: String,
+        query: [(name: String, value: String)] = [],
+        body: Data = Data(),
+        extraHeaders: [String: String] = [:],
+        credentials: AWSSignatureV4.Credentials,
+        operation: ProviderOperation,
+        item: RemoteItemID? = nil,
+        at date: Date
+    ) async throws -> HTTPReply {
+        let request = builder.build(
+            method: method, key: key, query: query, payload: body,
+            extraHeaders: extraHeaders, credentials: credentials, at: date)
+
+        let reply: HTTPReply
+        do {
+            reply = try await sender.send(request, body: body)
+        } catch let error as ProviderError {
+            throw error
+        } catch {
+            // The request went out and no answer came back. We do not know
+            // whether S3 acted on it, so this must NOT be retried blindly — the
+            // object may already be there, and sending it again would create a
+            // second copy.
+            throw S3ErrorMapping.transportError(error, requestWasSent: true)
+        }
+
+        let code = Self.errorCode(in: reply.body)
+        let retryAfter = reply.header("Retry-After").flatMap(TimeInterval.init)
+
+        if let problem = S3ErrorMapping.error(
+            status: reply.status, errorCode: code, retryAfter: retryAfter,
+            operation: operation, item: item
+        ) {
+            throw problem
+        }
+        return reply
+    }
+
+    /// Pulls the `<Code>` value out of an S3 error reply.
+    ///
+    /// S3 answers in XML. Rather than pull in an XML parser for one value, this
+    /// finds the tag directly. That is a deliberate trade: it is simpler and has
+    /// no dependency, and if it fails to find a code the caller falls back to
+    /// judging by the status number alone, which is safe.
+    public static func errorCode(in body: Data) -> String? {
+        guard !body.isEmpty,
+              let text = String(data: body, encoding: .utf8),
+              let start = text.range(of: "<Code>"),
+              let end = text.range(of: "</Code>", range: start.upperBound..<text.endIndex)
+        else { return nil }
+        let code = String(text[start.upperBound..<end.lowerBound])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return code.isEmpty ? nil : code
+    }
+}
+
+/// The real sender, using Apple's networking.
+///
+/// This is the only part of the S3 code that cannot be tested without a
+/// network, which is why it is kept as small as it possibly can be.
+public struct URLSessionSender: HTTPSending {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) { self.session = session }
+
+    public func send(_ request: S3Request, body: Data) async throws -> HTTPReply {
+        var urlRequest = URLRequest(url: request.url)
+        urlRequest.httpMethod = request.method
+        for (name, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: name)
+        }
+        if !body.isEmpty { urlRequest.httpBody = body }
+
+        let (data, response) = try await session.data(for: urlRequest)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderError.transient(underlying: "the reply was not an HTTP response")
+        }
+        var headers: [String: String] = [:]
+        for (key, value) in http.allHeaderFields {
+            if let name = key as? String, let text = value as? String { headers[name] = text }
+        }
+        return HTTPReply(status: http.statusCode, headers: headers, body: data)
+    }
+}
