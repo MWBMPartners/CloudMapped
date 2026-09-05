@@ -68,6 +68,31 @@ final class ConformanceSuiteTests: XCTestCase {
     }
 }
 
+    // MARK: - R-004 negative controls
+
+    /// R-004 finding 7, and the most serious defect in the suite. The suite's
+    /// OWN assertions were being caught by the generic handler and recorded as
+    /// `.passed` for any declared operation — so a corrupted download, a
+    /// duplicated listing, a rename that moved the content generation and an
+    /// ineffective delete ALL passed. The suite was decorative for precisely
+    /// the properties it existed to check.
+    func testAProviderThatCorruptsDataFailsConformance() async {
+        let report = await ConformanceSuite.run(against: CorruptingProvider())
+        XCTAssertFalse(report.passed,
+                       "a provider returning corrupted bytes must FAIL conformance:\n\(report.summary)")
+        XCTAssertTrue(report.summary.contains("round-trip"), report.summary)
+    }
+
+    /// R-004 finding 8. A refusal must name the operation actually attempted.
+    /// Previously `unsupportedOperation(.nestedFolders)` was accepted for ANY
+    /// probe, so an undeclared quota call refusing with the wrong operation
+    /// counted as correct.
+    func testARefusalNamingTheWrongOperationIsAFailure() async {
+        let report = await ConformanceSuite.run(against: MisrefusingProvider())
+        XCTAssertFalse(report.passed, report.summary)
+        XCTAssertTrue(report.summary.contains("expected"), report.summary)
+    }
+
 /// A provider whose manifest declares more than it will actually perform.
 ///
 /// Exists solely to prove the conformance suite catches a lying manifest — the
@@ -103,4 +128,31 @@ private struct OverDeclaringProvider: StorageProvider {
         try await inner.createContainer(named: n, in: p)
     }
     func quota() async throws -> ProviderQuota { try await inner.quota() }
+}
+
+/// Refuses everything with the WRONG operation name, to prove the suite checks
+/// which operation a refusal names rather than accepting any refusal.
+private struct MisrefusingProvider: StorageProvider {
+    let manifest = ProviderManifest(
+        id: "misrefusing", displayName: "Misrefusing",
+        supportedOperations: [.upload, .containers],
+        apiProvenance: .reverseEngineered, supportState: .experimental)
+
+    func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
+        throw ProviderError.unsupportedOperation(.nestedFolders)
+    }
+    func upload(_ s: any PayloadSource, name: String, to c: RemoteItemID?, maximumChunkBytes: Int) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.nestedFolders)
+    }
+    func download(_ i: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
+        throw ProviderError.unsupportedOperation(.nestedFolders)
+    }
+    func rename(_ i: RemoteItemID, to n: String) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.nestedFolders)
+    }
+    func delete(_ i: RemoteItemID) async throws { throw ProviderError.unsupportedOperation(.nestedFolders) }
+    func createContainer(named n: String, in p: RemoteItemID?) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.nestedFolders)
+    }
+    func quota() async throws -> ProviderQuota { throw ProviderError.unsupportedOperation(.nestedFolders) }
 }

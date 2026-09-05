@@ -44,6 +44,10 @@ public enum ConformanceOutcome: Sendable, Hashable {
     /// Not yet expressible through `StorageProvider`. Reported rather than
     /// omitted, so the suite's coverage gaps are visible instead of implied.
     case notImplemented(String)
+    /// The probe neither demonstrated the behaviour nor disproved it. Not a
+    /// pass: a declared operation that only ever errors has not been shown to
+    /// work.
+    case inconclusive(String)
 
     public var isFailure: Bool { if case .failed = self { true } else { false } }
 }
@@ -69,6 +73,7 @@ public struct ConformanceReport: Sendable {
             case .correctlyRefused: acc["refused", default: 0] += 1
             case .failed: acc["FAILED", default: 0] += 1
             case .notImplemented: acc["not-implemented", default: 0] += 1
+            case .inconclusive: acc["inconclusive", default: 0] += 1
             }
         }
         let head = "\(provider): " + counts.sorted { $0.key < $1.key }
@@ -111,23 +116,40 @@ public enum ConformanceSuite {
                     record(name, operation, .failed(
                         "performed \(operation.rawValue) although the manifest does not declare it"))
                 }
+            } catch let failure as ConformanceFailure {
+                // The suite's OWN assertions. These must always fail the check.
+                //
+                // Cross-review R-004 found these falling into the catch-all
+                // below and being recorded as `.passed` for any declared
+                // operation — so a corrupted download, a duplicated listing
+                // entry, a rename that moved the content generation and an
+                // ineffective delete ALL passed. The suite was decorative for
+                // precisely the properties it existed to check.
+                record(name, operation, .failed(failure.description))
             } catch ProviderError.unsupportedOperation(let refused) {
                 if manifest.supports(operation) {
                     record(name, operation, .failed(
                         "refused \(operation.rawValue) with unsupportedOperation although the manifest declares it"))
-                } else if refused == operation || refused == .nestedFolders {
+                } else if refused == operation {
                     record(name, operation, .correctlyRefused)
                 } else {
+                    // Previously `.nestedFolders` was accepted for any probe,
+                    // so an undeclared quota call refusing with nestedFolders
+                    // counted as correct. A refusal must name the operation
+                    // that was actually attempted.
                     record(name, operation, .failed(
                         "refused with unsupportedOperation(\(refused.rawValue)), expected \(operation.rawValue)"))
                 }
             } catch {
-                // A declared operation may still fail for a legitimate
-                // operational reason — quota, a name the provider rejects. That
-                // is not a conformance failure. Failing with a DIFFERENT error
-                // while undeclared is, because the refusal was not clean.
                 if manifest.supports(operation) {
-                    record(name, operation, .passed)
+                    // A declared operation failing for an operational reason —
+                    // quota, a rejected name — is not a capability mismatch,
+                    // but it is not a demonstration that the operation works
+                    // either. Recording it as inconclusive keeps it visible;
+                    // recording it as passed is how a broken provider slips
+                    // through.
+                    record(name, operation, .inconclusive(
+                        "declared \(operation.rawValue) failed with \(error)"))
                 } else {
                     record(name, operation, .failed(
                         "undeclared \(operation.rawValue) failed with \(error) instead of unsupportedOperation — "
@@ -245,7 +267,7 @@ public enum ConformanceSuite {
 }
 
 /// Raised inside a conformance probe to describe why a check failed.
-struct ConformanceFailure: Error, CustomStringConvertible {
-    let description: String
-    init(_ description: String) { self.description = description }
+public struct ConformanceFailure: Error, CustomStringConvertible {
+    public let description: String
+    public init(_ description: String) { self.description = description }
 }

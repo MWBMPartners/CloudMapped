@@ -148,15 +148,46 @@ public struct TransferReceipt: Sendable, Hashable, Identifiable {
 
     public var duration: TimeInterval { completedAt.timeIntervalSince(startedAt) }
 
-    /// Whether this receipt is safe to rely on before deleting the local source.
+    /// Whether this receipt carries complete, usable verification evidence.
     ///
-    /// §254 forbids trading data safety for convenience, and "delete local after
-    /// upload" is the single most destructive thing CloudMapped will offer.
-    /// A committed outcome ALONE is not sufficient: the transfer must also have
-    /// been verified strongly enough to prove the content arrived intact.
-    /// MeedyaConverter currently offers that option with no verification at all
-    /// behind it, which is exactly the combination this property refuses.
-    public var isSafeToDeleteSource: Bool {
-        outcome == .committed && verification.provesContentIntegrity && checksum != nil
+    /// Deliberately NOT named "safe to delete": a receipt is a HISTORICAL
+    /// record, and history cannot authorise a present-tense destructive act.
+    /// Cross-review R-004 found the earlier property returning `true` for a
+    /// receipt with an EMPTY checksum string, no source identity, no source
+    /// generation and no destination identifier — a non-nil string proved
+    /// nothing.
+    public var hasCompleteVerificationEvidence: Bool {
+        outcome == .committed
+            && verification.provesContentIntegrity
+            && !(checksum ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && sourceItem != nil
+            && sourceContentGeneration != nil
+            && destinationRemoteID != nil
+    }
+
+    /// Whether deleting the local source is authorised RIGHT NOW.
+    ///
+    /// §254 forbids trading data safety for convenience, and "delete local
+    /// after upload" is the single most destructive thing CloudMapped will
+    /// offer. Three things must hold together, and the third is why this is a
+    /// function rather than a property:
+    ///
+    /// 1. the transfer committed;
+    /// 2. it was verified strongly enough to prove the content arrived, with a
+    ///    digest actually recorded — a size match says almost nothing and an
+    ///    ETag is a provider's opinion about its own storage;
+    /// 3. **the source has not changed since.** A receipt proving generation G1
+    ///    was uploaded says nothing about a source now at G2, and deleting on
+    ///    the strength of it destroys the user's only copy of the newer content.
+    ///
+    /// MeedyaConverter offers this option today with no verification at all
+    /// behind it, which is the combination this exists to make impossible.
+    public func authorisesDeletingSource(
+        currentItem: UUID,
+        currentGeneration: Generation
+    ) -> Bool {
+        hasCompleteVerificationEvidence
+            && sourceItem == currentItem
+            && sourceContentGeneration == currentGeneration
     }
 }

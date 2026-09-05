@@ -51,19 +51,58 @@ final class TransferReceiptTests: XCTestCase {
 
     /// §254 and the most destructive option CloudMapped will offer. A committed
     /// outcome ALONE is not sufficient — MeedyaConverter offers "delete local
-    /// after upload" today with no verification behind it, which is exactly the
-    /// combination this refuses.
-    func testDeletingTheSourceRequiresProvenIntegrityNotMerelySuccess() {
-        XCTAssertTrue(receipt().isSafeToDeleteSource)
+    /// after upload" today with no verification behind it.
+    func testCompleteEvidenceRequiresProvenIntegrityNotMerelySuccess() {
+        XCTAssertTrue(receipt().hasCompleteVerificationEvidence)
 
-        XCTAssertFalse(receipt(verification: .basic).isSafeToDeleteSource,
+        XCTAssertFalse(receipt(verification: .basic).hasCompleteVerificationEvidence,
                        "a size check must never authorise deleting the only other copy")
-        XCTAssertFalse(receipt(verification: .standard).isSafeToDeleteSource,
+        XCTAssertFalse(receipt(verification: .standard).hasCompleteVerificationEvidence,
                        "a provider ETag is not proof the bytes we sent arrived")
-        XCTAssertFalse(receipt(checksum: nil).isSafeToDeleteSource,
+        XCTAssertFalse(receipt(checksum: nil).hasCompleteVerificationEvidence,
                        "a strong level with no digest recorded proves nothing")
-        XCTAssertFalse(receipt(outcome: .failed).isSafeToDeleteSource)
-        XCTAssertFalse(receipt(outcome: .cancelled).isSafeToDeleteSource)
+        XCTAssertFalse(receipt(outcome: .failed).hasCompleteVerificationEvidence)
+        XCTAssertFalse(receipt(outcome: .cancelled).hasCompleteVerificationEvidence)
+    }
+
+    /// R-004 finding 5. An EMPTY checksum string previously satisfied the gate,
+    /// because a non-nil string was mistaken for evidence.
+    func testAnEmptyOrBlankChecksumIsNotEvidence() {
+        XCTAssertFalse(receipt(checksum: "").hasCompleteVerificationEvidence)
+        XCTAssertFalse(receipt(checksum: "   ").hasCompleteVerificationEvidence)
+    }
+
+    /// R-004 finding 5. A receipt with no source identity, no source generation
+    /// and no destination identifier also passed. Incomplete evidence is not
+    /// evidence.
+    func testIncompleteEvidenceDoesNotAuthoriseAnything() {
+        let hollow = TransferReceipt(
+            id: UUID(), client: nil, sourceItem: nil, sourceContentGeneration: nil,
+            destinationEndpoint: UUID(), destinationRemoteID: nil, transferredBytes: 0,
+            route: .directServerToServer, executor: .native, verification: .strong,
+            checksum: "abc", startedAt: Date(), completedAt: Date(), outcome: .committed)
+        XCTAssertFalse(hollow.hasCompleteVerificationEvidence)
+    }
+
+    /// R-004 finding 5, and the most important one. A receipt is HISTORY. It
+    /// proves generation G1 was uploaded; it says nothing about a source now at
+    /// G2, and deleting on the strength of it destroys the user's only copy of
+    /// the newer content.
+    func testAStaleReceiptDoesNotAuthoriseDeletingAChangedSource() {
+        let item = UUID()
+        let r = TransferReceipt(
+            id: UUID(), client: nil, sourceItem: item,
+            sourceContentGeneration: Generation("G1"),
+            destinationEndpoint: UUID(), destinationRemoteID: "remote-1",
+            transferredBytes: 10, route: .directServerToServer, executor: .native,
+            verification: .strong, checksum: "abc",
+            startedAt: Date(), completedAt: Date(), outcome: .committed)
+
+        XCTAssertTrue(r.authorisesDeletingSource(currentItem: item, currentGeneration: Generation("G1")))
+        XCTAssertFalse(r.authorisesDeletingSource(currentItem: item, currentGeneration: Generation("G2")),
+                       "the source changed after the upload — deleting would destroy the newer content")
+        XCTAssertFalse(r.authorisesDeletingSource(currentItem: UUID(), currentGeneration: Generation("G1")),
+                       "a receipt for one item must not authorise deleting another")
     }
 
     /// §84 and §86: whether the bytes crossed this machine must be answerable

@@ -37,12 +37,37 @@ public enum ProcessIdentity: String, Sendable, Hashable, CaseIterable {
     case embeddedRuntime
 }
 
+/// How an attempted operation ended.
+///
+/// Three cases, not two. Cross-review R-004 found that a Boolean
+/// `succeeded` silently destroyed the distinction that matters most: a
+/// completion call that TIMED OUT is not a known failure, and recording it as
+/// one erases the ambiguity §66 exists to handle. An operation whose outcome
+/// nobody knows must stay unresolved until the destination is asked.
+public enum OperationResult: String, Sendable, Hashable, CaseIterable {
+    /// The provider confirmed it happened.
+    case succeeded
+    /// The provider confirmed it did NOT happen. Safe to retry.
+    case failed
+    /// The outcome is unknown — a timeout, a dropped connection during a
+    /// completion step. **Does not resolve the operation.** §66 requires
+    /// reconciliation against the destination, never a blind retry.
+    case indeterminate
+
+    /// Whether this result settles the question of what happened.
+    public var isResolved: Bool { self != .indeterminate }
+}
+
 /// What a journal entry records.
 public enum JournalEvent: Sendable, Hashable {
     /// About to attempt something. Written BEFORE the attempt.
-    case intent(operation: String)
+    ///
+    /// `id` is unique per INVOCATION, not per operation name. Matching outcomes
+    /// by name alone let an outcome from an older attempt clear a newer attempt
+    /// of the same operation — found by cross-review R-004.
+    case intent(id: String, operation: String)
     /// What the attempt returned. Written before the next transition.
-    case outcome(operation: String, succeeded: Bool, detail: String?)
+    case outcome(id: String, result: OperationResult, detail: String?)
     /// A state transition, with its reason.
     case transition(from: TransferState, to: TransferState, reason: String)
 }
@@ -96,14 +121,23 @@ public struct RecoveredJob: Sendable, Hashable {
     public let job: UUID
     /// The last state the journal actually recorded reaching.
     public let state: TransferState
-    /// An operation whose intent was recorded but whose outcome was not.
+    /// Operations whose outcome is not known.
     ///
-    /// **This is the whole point of the journal.** At most one can exist per
-    /// job, and its presence means the outcome is genuinely unknown — the
-    /// operation may have succeeded at the provider, failed, or half-completed.
-    /// §66 forbids blindly repeating it; the destination must be asked what it
-    /// holds.
-    public let ambiguousOperation: String?
+    /// **This is the whole point of the journal.** §65's write-ahead discipline
+    /// is meant to keep this to AT MOST ONE — but the field is a collection
+    /// because the journal must be able to REPORT a violation rather than hide
+    /// it. More than one means the writer broke the discipline or the file is
+    /// corrupt, and either way §156 forbids guessing.
+    ///
+    /// An entry here means the operation may have succeeded at the provider,
+    /// failed, or half-completed. §66 forbids repeating it blindly; the
+    /// destination must be asked what it holds.
+    public let unresolvedOperations: [String]
+
+    /// The single unresolved operation, when the §65 invariant holds.
+    public var ambiguousOperation: String? {
+        unresolvedOperations.count == 1 ? unresolvedOperations[0] : nil
+    }
     public let attempts: Int
     public let lastProcess: ProcessIdentity?
 
@@ -114,7 +148,7 @@ public struct RecoveredJob: Sendable, Hashable {
     /// `finalising` is ambiguous even if the intent record happened to be the
     /// last thing written.
     public var requiresReconciliation: Bool {
-        ambiguousOperation != nil || state.mayHaveOutstandingProviderEffect
+        !unresolvedOperations.isEmpty || state.mayHaveOutstandingProviderEffect
     }
 }
 
@@ -137,7 +171,11 @@ public enum JournalReplay {
         let ordered = entries.sorted { $0.sequence < $1.sequence }
 
         var state: TransferState = .queued
-        var pendingOperation: String? = nil
+        // Keyed by invocation id, preserving the order intents were recorded so
+        // the report is deterministic. An earlier version tracked only the most
+        // recent intent, so `intent(A), intent(B), outcome(B)` reported NO
+        // ambiguity while A was still outstanding — R-004 finding 1.
+        var unresolved: [(id: String, operation: String)] = []
         var attempts = 0
         var lastProcess: ProcessIdentity? = nil
 
@@ -145,19 +183,21 @@ public enum JournalReplay {
             lastProcess = entry.process
             attempts = Swift.max(attempts, entry.attempt)
             switch entry.event {
-            case .intent(let operation):
-                pendingOperation = operation
-            case .outcome(let operation, _, _):
-                // Only clears the operation it names. An outcome for a
-                // different operation must not resolve an unrelated intent.
-                if pendingOperation == operation { pendingOperation = nil }
-            case .transition(_, let to, _):
+            case let .intent(id, operation):
+                unresolved.append((id, operation))
+            case let .outcome(id, result, _):
+                // Only a RESOLVED result clears the intent. An indeterminate
+                // outcome is the ambiguity, not its resolution.
+                guard result.isResolved else { break }
+                unresolved.removeAll { $0.id == id }
+            case let .transition(_, to, _):
                 state = to
             }
         }
 
         return RecoveredJob(
-            job: job, state: state, ambiguousOperation: pendingOperation,
+            job: job, state: state,
+            unresolvedOperations: unresolved.map(\.operation),
             attempts: attempts, lastProcess: lastProcess)
     }
 
@@ -169,33 +209,79 @@ public enum JournalReplay {
     /// reconciled against the provider rather than replayed.
     public static func validate(_ entries: [JournalEntry]) -> [String] {
         var problems: [String] = []
+        guard !entries.isEmpty else { return ["empty journal"] }
         let ordered = entries.sorted { $0.sequence < $1.sequence }
 
-        var seen = Set<Int>()
-        for entry in ordered {
-            if !seen.insert(entry.sequence).inserted {
-                problems.append("duplicate sequence number \(entry.sequence)")
+        if ordered.contains(where: { $0.sequence < 0 }) {
+            problems.append("negative sequence number — the journal is corrupt")
+        }
+
+        // Adjacency, checked pairwise. An earlier version computed
+        // last - first + 1, which TRAPPED on a corrupt journal containing
+        // Int.min and Int.max — the corruption detector crashing on corruption
+        // (R-004 finding 3). A detector that can be crashed by its input is not
+        // a detector.
+        for (a, b) in zip(ordered, ordered.dropFirst()) {
+            if a.sequence == b.sequence {
+                problems.append("duplicate sequence number \(a.sequence)")
+            } else if b.sequence != a.sequence + 1 {
+                problems.append("gap in sequence numbers between \(a.sequence) and \(b.sequence) — entries were lost")
             }
         }
-        if let first = ordered.first, let last = ordered.last,
-           last.sequence - first.sequence + 1 != ordered.count {
-            problems.append("gap in sequence numbers — entries were lost")
-        }
+
         if Set(ordered.map(\.job)).count > 1 {
             problems.append("entries from more than one job were replayed together")
         }
 
-        // A transition must start where the previous one ended.
+        // A journal must begin at the beginning. Without this, a single entry
+        // recording `committing -> committed` at sequence 50 validated cleanly
+        // and replayed as a completed job needing no reconciliation — missing
+        // history masquerading as a complete one (R-004 finding 2). If
+        // compaction is added later, it must write an explicit validated
+        // checkpoint carrying the state and any outstanding operations, and
+        // that checkpoint becomes the accepted start.
+        if let first = ordered.first, first.sequence != 0 {
+            problems.append(
+                "journal does not begin at sequence 0 — it starts at \(first.sequence), "
+                + "so earlier history is missing and the recovered state cannot be trusted")
+        }
+
         var expected: TransferState? = nil
+        var open: [String: String] = [:]     // invocation id -> operation
+
         for entry in ordered {
-            if case let .transition(from, to, _) = entry.event {
+            switch entry.event {
+            case let .transition(from, to, reason):
+                if expected == nil, from != .queued {
+                    problems.append("the first transition starts in \(from), but a job begins in queued")
+                }
                 if let expected, expected != from {
                     problems.append("transition from \(from) but the journal was in \(expected)")
                 }
                 if !from.canTransition(to: to) {
-                    problems.append("illegal transition \(from) -> \(to)")
+                    problems.append("illegal transition \(from) -> \(to) (\(reason))")
                 }
                 expected = to
+
+            case let .intent(id, operation):
+                // §65's discipline is one outstanding operation at a time. More
+                // than one means the writer broke it, and recovery cannot tell
+                // which of them touched the provider.
+                if let existing = open.first {
+                    problems.append(
+                        "intent \(operation) recorded while \(existing.value) was still unresolved — "
+                        + "§65 permits only one outstanding operation per job")
+                }
+                if open[id] != nil {
+                    problems.append("duplicate intent id \(id)")
+                }
+                open[id] = operation
+
+            case let .outcome(id, result, _):
+                if open[id] == nil {
+                    problems.append("outcome for \(id) with no matching intent")
+                }
+                if result.isResolved { open.removeValue(forKey: id) }
             }
         }
         return problems

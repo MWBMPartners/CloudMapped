@@ -70,6 +70,23 @@ public struct CredentialReference: Sendable, Hashable, CustomStringConvertible, 
     public var debugDescription: String { description }
 }
 
+extension CredentialReference: CustomReflectable {
+    /// Redacts the key under reflection as well as in `description`.
+    ///
+    /// Cross-review R-004 found that `Mirror(reflecting:)` and `dump()` exposed
+    /// the stored key regardless of the custom description — and `dump` is
+    /// exactly what somebody reaches for while debugging a failing transfer,
+    /// which is when a credential is most likely to be on screen and pasted
+    /// into an issue.
+    ///
+    /// This is a LOGGING guarantee, not secrecy from code: `key` remains public
+    /// because the component that resolves it needs it. What this removes is
+    /// accidental disclosure through the generic printing paths.
+    public var customMirror: Mirror {
+        Mirror(self, children: ["store": store, "key": "<redacted>"])
+    }
+}
+
 /// An account at a provider or server (§42).
 ///
 /// Multi-account from day one. §42 is explicit that there is never a singleton

@@ -26,6 +26,31 @@ final class CredentialReferenceTests: XCTestCase {
         let line = "resolving credential \(ref) for transfer"
         XCTAssertFalse(line.contains("super-secret-account"))
     }
+
+    /// R-004 finding 6. `Mirror` and `dump()` bypassed the custom description
+    /// entirely — and `dump` is exactly what somebody reaches for while
+    /// debugging a failing transfer, which is when a credential is most likely
+    /// to end up pasted into an issue.
+    func testReflectionAndDumpDoNotExposeTheKey() {
+        let ref = CredentialReference(store: "keychain", key: "TOP-SECRET-ACCOUNT")
+
+        let mirrored = Mirror(reflecting: ref).children
+            .map { "\($0.label ?? ""): \($0.value)" }.joined(separator: ", ")
+        XCTAssertFalse(mirrored.contains("TOP-SECRET-ACCOUNT"), "Mirror leaked the key: \(mirrored)")
+        XCTAssertTrue(mirrored.contains("redacted"))
+
+        var dumped = ""
+        dump(ref, to: &dumped)
+        XCTAssertFalse(dumped.contains("TOP-SECRET-ACCOUNT"), "dump() leaked the key")
+    }
+
+    /// The guarantee is about LOGGING, not secrecy from code: the component
+    /// that resolves a credential still needs the key. Stating that plainly in
+    /// a test stops anyone mistaking redaction for access control.
+    func testTheKeyRemainsAvailableToCodeThatLegitimatelyNeedsIt() {
+        let ref = CredentialReference(store: "keychain", key: "k")
+        XCTAssertEqual(ref.key, "k")
+    }
 }
 
 final class EndpointTests: XCTestCase {

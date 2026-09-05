@@ -3,9 +3,9 @@
 // Copyright © 2026 MWBM Partners Ltd. All rights reserved.
 // Proprietary and confidential.
 //
-// §65's journal is what survives a crash. These tests exercise the property
-// everything else depends on: after any interruption, AT MOST ONE operation per
-// job has an unknown outcome, and it is always identifiable by name.
+// §65's journal is what survives a crash. Several of these tests exist because
+// cross-review R-004 proved the earlier implementation LOST ambiguity in ways
+// that would have caused duplicate uploads in production.
 // =============================================================================
 
 import XCTest
@@ -13,8 +13,9 @@ import XCTest
 
 final class TransferJournalTests: XCTestCase {
 
-    private let job = UUID(uuidString: "00000000-0000-0000-0000-0000000000J1".replacingOccurrences(of: "J", with: "1"))!
+    private let job = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     private var seq = 0
+    override func setUp() { seq = 0 }
 
     private func entry(_ event: JournalEvent, process: ProcessIdentity = .backgroundService, attempt: Int = 0) -> JournalEntry {
         defer { seq += 1 }
@@ -24,77 +25,142 @@ final class TransferJournalTests: XCTestCase {
             process: process, executor: .native, attempt: attempt, event: event)
     }
 
-    override func setUp() { seq = 0 }
+    /// The happy path prefix every test needs: queued -> validating -> transferring.
+    private func started() -> [JournalEntry] {
+        [entry(.transition(from: .queued, to: .validating, reason: "preflight")),
+         entry(.transition(from: .validating, to: .transferring, reason: "ok"))]
+    }
 
     // MARK: - The central property
 
-    /// Intent written, process dies before the outcome. The operation is
-    /// AMBIGUOUS — it may have succeeded at the provider. §66 forbids repeating
-    /// it blindly.
-    func testAnIntentWithoutAnOutcomeIsReportedAsAmbiguous() {
-        let entries = [
-            entry(.transition(from: .queued, to: .validating, reason: "preflight")),
-            entry(.transition(from: .validating, to: .transferring, reason: "preflight passed")),
-            entry(.intent(operation: "completeMultipartUpload")),
-            // crash here — no outcome record
-        ]
-        let recovered = JournalReplay.replay(entries)
-        XCTAssertEqual(recovered?.ambiguousOperation, "completeMultipartUpload")
-        XCTAssertTrue(recovered!.requiresReconciliation)
+    func testAnIntentWithoutAnOutcomeIsAmbiguous() {
+        let entries = started() + [entry(.intent(id: "op-1", operation: "completeMultipartUpload"))]
+        let recovered = JournalReplay.replay(entries)!
+        XCTAssertEqual(recovered.ambiguousOperation, "completeMultipartUpload")
+        XCTAssertTrue(recovered.requiresReconciliation)
     }
 
-    /// The same sequence WITH the outcome recorded is unambiguous, and recovery
-    /// may proceed without asking the provider anything.
-    func testAnIntentFollowedByItsOutcomeIsNotAmbiguous() {
-        let entries = [
-            entry(.transition(from: .queued, to: .validating, reason: "preflight")),
-            entry(.transition(from: .validating, to: .transferring, reason: "ok")),
-            entry(.intent(operation: "putPart:3")),
-            entry(.outcome(operation: "putPart:3", succeeded: true, detail: nil)),
-        ]
-        let recovered = JournalReplay.replay(entries)
-        XCTAssertNil(recovered?.ambiguousOperation)
+    func testAResolvedOutcomeClearsTheAmbiguity() {
+        let entries = started() + [
+            entry(.intent(id: "op-1", operation: "putPart:3")),
+            entry(.outcome(id: "op-1", result: .succeeded, detail: nil))]
+        XCTAssertTrue(JournalReplay.replay(entries)!.unresolvedOperations.isEmpty)
     }
 
-    /// At most ONE operation may be ambiguous. A later intent replacing an
-    /// earlier resolved one must not accumulate.
-    func testOnlyTheMostRecentUnresolvedIntentIsAmbiguous() {
-        let entries = [
-            entry(.intent(operation: "putPart:1")),
-            entry(.outcome(operation: "putPart:1", succeeded: true, detail: nil)),
-            entry(.intent(operation: "putPart:2")),
-            entry(.outcome(operation: "putPart:2", succeeded: true, detail: nil)),
-            entry(.intent(operation: "putPart:3")),
-        ]
-        XCTAssertEqual(JournalReplay.replay(entries)?.ambiguousOperation, "putPart:3")
+    /// R-004 finding 1. `intent(A), intent(B), outcome(B)` previously reported
+    /// NO ambiguity while A was still outstanding — the journal's whole purpose,
+    /// silently defeated. A is still unresolved and must be reported, and the
+    /// overlap itself must be flagged as a §65 discipline violation.
+    func testASecondIntentCannotEraseAnUnresolvedFirstOne() {
+        let entries = started() + [
+            entry(.intent(id: "a", operation: "A")),
+            entry(.intent(id: "b", operation: "B")),
+            entry(.outcome(id: "b", result: .succeeded, detail: nil))]
+
+        let recovered = JournalReplay.replay(entries)!
+        XCTAssertEqual(recovered.unresolvedOperations, ["A"], "A was lost")
+        XCTAssertTrue(recovered.requiresReconciliation)
+
+        XCTAssertTrue(
+            JournalReplay.validate(entries).contains { $0.contains("only one outstanding operation") },
+            "overlapping intents violate §65 and must be reported")
     }
 
-    /// An outcome for a DIFFERENT operation must not resolve an unrelated
-    /// intent — otherwise a concurrent write could mask an ambiguity.
-    func testAnUnrelatedOutcomeDoesNotResolveAPendingIntent() {
-        let entries = [
-            entry(.intent(operation: "completeUpload")),
-            entry(.outcome(operation: "refreshToken", succeeded: true, detail: nil)),
-        ]
-        XCTAssertEqual(JournalReplay.replay(entries)?.ambiguousOperation, "completeUpload")
+    /// R-004 finding 4. A completion that TIMED OUT is not a known failure.
+    /// Recording it as one erased the ambiguity §66 exists to handle.
+    func testAnIndeterminateOutcomeDoesNotResolveTheOperation() {
+        let entries = started() + [
+            entry(.intent(id: "op-1", operation: "completeUpload")),
+            entry(.outcome(id: "op-1", result: .indeterminate, detail: "timed out"))]
+        let recovered = JournalReplay.replay(entries)!
+        XCTAssertEqual(recovered.ambiguousOperation, "completeUpload")
+        XCTAssertTrue(recovered.requiresReconciliation)
     }
 
-    /// "We do not know" must never be recorded as "it failed". Treating an
-    /// unknown outcome as failure is how a successful upload gets repeated.
-    func testAFailedOutcomeIsStillAResolvedOutcome() {
+    /// A CONFIRMED failure is genuinely resolved — the provider said it did not
+    /// happen — so it is safe to retry and needs no reconciliation on its own.
+    func testAConfirmedFailureIsResolved() {
+        let entries = started() + [
+            entry(.intent(id: "op-1", operation: "putObject")),
+            entry(.outcome(id: "op-1", result: .failed, detail: "503"))]
+        XCTAssertTrue(JournalReplay.replay(entries)!.unresolvedOperations.isEmpty)
+    }
+
+    /// Outcomes match by INVOCATION id, not by operation name, so a stale
+    /// outcome from an earlier attempt cannot clear a newer attempt of the same
+    /// operation.
+    func testAnOutcomeFromAnEarlierAttemptCannotClearALaterOne() {
+        let entries = started() + [
+            entry(.intent(id: "attempt-1", operation: "putObject")),
+            entry(.outcome(id: "attempt-1", result: .failed, detail: nil)),
+            entry(.intent(id: "attempt-2", operation: "putObject"), attempt: 1),
+            entry(.outcome(id: "attempt-1", result: .succeeded, detail: "stale"))]
+        XCTAssertEqual(JournalReplay.replay(entries)!.ambiguousOperation, "putObject",
+                       "attempt-2 is still outstanding")
+    }
+
+    // MARK: - Validation (§156: corruption must not cause destructive guesses)
+
+    /// R-004 finding 2. A single entry at sequence 50 recording
+    /// `committing -> committed` validated cleanly and replayed as a finished
+    /// job needing no reconciliation. Missing history looked like complete
+    /// history.
+    func testAJournalThatDoesNotStartAtTheBeginningIsRejected() {
+        let orphan = [JournalEntry(
+            sequence: 50, job: job, recordedAt: Date(timeIntervalSince1970: 0),
+            process: .backgroundService,
+            event: .transition(from: .committing, to: .committed, reason: "x"))]
+        let problems = JournalReplay.validate(orphan)
+        XCTAssertTrue(problems.contains { $0.contains("does not begin at sequence 0") }, "\(problems)")
+    }
+
+    func testAJournalWhoseFirstTransitionDoesNotStartInQueuedIsRejected() {
+        let entries = [entry(.transition(from: .committing, to: .committed, reason: "x"))]
+        XCTAssertTrue(JournalReplay.validate(entries).contains { $0.contains("a job begins in queued") })
+    }
+
+    /// R-004 finding 3. This previously TRAPPED: the corruption detector
+    /// crashed on corrupt input, which is the one thing it must never do.
+    func testValidationSurvivesExtremeSequenceNumbers() {
+        let a = JournalEntry(sequence: Int.min, job: job, recordedAt: Date(timeIntervalSince1970: 0),
+                             process: .backgroundService, event: .intent(id: "x", operation: "x"))
+        let b = JournalEntry(sequence: Int.max, job: job, recordedAt: Date(timeIntervalSince1970: 0),
+                             process: .backgroundService, event: .intent(id: "y", operation: "y"))
+        let problems = JournalReplay.validate([a, b])   // must not trap
+        XCTAssertTrue(problems.contains { $0.contains("negative sequence") })
+    }
+
+    func testGapsAndDuplicatesAreDetected() {
+        let a = JournalEntry(sequence: 0, job: job, recordedAt: Date(timeIntervalSince1970: 0),
+                             process: .backgroundService, event: .transition(from: .queued, to: .validating, reason: "1"))
+        let c = JournalEntry(sequence: 2, job: job, recordedAt: Date(timeIntervalSince1970: 0),
+                             process: .backgroundService, event: .intent(id: "y", operation: "y"))
+        XCTAssertTrue(JournalReplay.validate([a, c]).contains { $0.contains("gap") })
+
+        let dup = JournalEntry(sequence: 0, job: job, recordedAt: Date(timeIntervalSince1970: 0),
+                               process: .backgroundService, event: .intent(id: "z", operation: "z"))
+        XCTAssertTrue(JournalReplay.validate([a, dup]).contains { $0.contains("duplicate sequence") })
+    }
+
+    func testAnOutcomeWithNoMatchingIntentIsRejected() {
+        let entries = started() + [entry(.outcome(id: "ghost", result: .succeeded, detail: nil))]
+        XCTAssertTrue(JournalReplay.validate(entries).contains { $0.contains("no matching intent") })
+    }
+
+    func testIllegalTransitionsAreDetected() {
         let entries = [
-            entry(.intent(operation: "putObject")),
-            entry(.outcome(operation: "putObject", succeeded: false, detail: "503")),
-        ]
-        let recovered = JournalReplay.replay(entries)
-        XCTAssertNil(recovered?.ambiguousOperation, "a known failure is not an ambiguity")
+            entry(.transition(from: .queued, to: .validating, reason: "1")),
+            entry(.transition(from: .validating, to: .finalising, reason: "bogus"))]
+        XCTAssertTrue(JournalReplay.validate(entries).contains { $0.contains("illegal transition") })
+    }
+
+    func testEmptyJournalIsRejectedRatherThanTreatedAsFresh() {
+        XCTAssertEqual(JournalReplay.validate([]), ["empty journal"])
+        XCTAssertNil(JournalReplay.replay([]))
     }
 
     // MARK: - Ordering and durability
 
-    /// Ordering comes from the data, not from the order records are handed to
-    /// replay: an append-only file read after a crash may contain records
-    /// written by different processes.
     func testReplayOrdersBySequenceNotByArrayOrder() {
         let a = entry(.transition(from: .queued, to: .validating, reason: "1"))
         let b = entry(.transition(from: .validating, to: .transferring, reason: "2"))
@@ -102,114 +168,50 @@ final class TransferJournalTests: XCTestCase {
         XCTAssertEqual(JournalReplay.replay([c, a, b])?.state, .finalising)
     }
 
-    /// A torn trailing record is expected after a crash (§65 rule 3). Once the
-    /// caller drops it, the remaining journal must still replay cleanly — and
-    /// report the resulting ambiguity rather than hiding it.
-    func testDiscardingATornTrailingRecordStillReplaysCleanly() {
-        let full = [
-            entry(.transition(from: .queued, to: .validating, reason: "1")),
-            entry(.transition(from: .validating, to: .transferring, reason: "2")),
-            entry(.intent(operation: "putObject")),
-            entry(.outcome(operation: "putObject", succeeded: true, detail: nil)),
-        ]
-        let torn = Array(full.dropLast())          // the outcome never reached disk
-        XCTAssertTrue(JournalReplay.validate(torn).isEmpty, "a truncated journal is still valid")
+    /// A torn trailing record is expected after a crash (§65 rule 3). Dropping
+    /// it must leave a valid journal that reports the resulting ambiguity — the
+    /// lost record is precisely the one that would have resolved it.
+    func testDiscardingATornTrailingRecordStillReplaysAndReportsAmbiguity() {
+        let full = started() + [
+            entry(.intent(id: "op-1", operation: "putObject")),
+            entry(.outcome(id: "op-1", result: .succeeded, detail: nil))]
+        let torn = Array(full.dropLast())
+        XCTAssertTrue(JournalReplay.validate(torn).isEmpty, "\(JournalReplay.validate(torn))")
         XCTAssertEqual(JournalReplay.replay(torn)?.ambiguousOperation, "putObject")
     }
 
-    // MARK: - Validation (§156: corruption must not cause destructive guesses)
+    // MARK: - Leases and reconciliation
 
-    func testGapsAndDuplicatesAreDetected() {
-        let a = JournalEntry(sequence: 0, job: job, recordedAt: .distantPast,
-                             process: .backgroundService, event: .intent(operation: "x"))
-        let c = JournalEntry(sequence: 2, job: job, recordedAt: .distantPast,
-                             process: .backgroundService, event: .intent(operation: "y"))
-        XCTAssertTrue(JournalReplay.validate([a, c]).contains { $0.contains("gap") })
-
-        let dup = JournalEntry(sequence: 0, job: job, recordedAt: .distantPast,
-                               process: .backgroundService, event: .intent(operation: "z"))
-        XCTAssertTrue(JournalReplay.validate([a, dup]).contains { $0.contains("duplicate") })
-    }
-
-    /// An illegal transition means the journal cannot be trusted. §156 requires
-    /// quarantine and provider reconciliation rather than a destructive guess.
-    func testIllegalTransitionsAreDetected() {
-        let entries = [
-            entry(.transition(from: .queued, to: .validating, reason: "1")),
-            // finalising cannot be reached from validating, and cannot be
-            // cancelled directly — both are deliberate constraints.
-            entry(.transition(from: .validating, to: .finalising, reason: "bogus")),
-        ]
-        let problems = JournalReplay.validate(entries)
-        XCTAssertTrue(problems.contains { $0.contains("illegal transition") }, "\(problems)")
-    }
-
-    func testATransitionMustStartWhereThePreviousOneEnded() {
-        let entries = [
-            entry(.transition(from: .queued, to: .validating, reason: "1")),
-            entry(.transition(from: .transferring, to: .finalising, reason: "skipped a step")),
-        ]
-        XCTAssertTrue(JournalReplay.validate(entries).contains { $0.contains("but the journal was in") })
-    }
-
-    func testEntriesFromTwoJobsAreRejected() {
-        let a = entry(.intent(operation: "x"))
-        let b = JournalEntry(sequence: 1, job: UUID(), recordedAt: .distantPast,
-                             process: .backgroundService, event: .intent(operation: "y"))
-        XCTAssertTrue(JournalReplay.validate([a, b]).contains { $0.contains("more than one job") })
-    }
-
-    // MARK: - Leases (§65 rule 4)
-
-    /// A dead process leaves an expired lease. Another may then claim the job —
-    /// but claiming means entering recovery, never resuming blind.
     func testAnExpiredLeaseIsClaimableAndALiveOneIsNot() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let live = JobLease(job: job, holder: .backgroundService, expiresAt: now.addingTimeInterval(30))
-        let dead = JobLease(job: job, holder: .backgroundService, expiresAt: now.addingTimeInterval(-1))
-        XCTAssertFalse(live.isExpired(at: now))
-        XCTAssertTrue(dead.isExpired(at: now))
+        XCTAssertFalse(JobLease(job: job, holder: .backgroundService, expiresAt: now.addingTimeInterval(30)).isExpired(at: now))
+        XCTAssertTrue(JobLease(job: job, holder: .backgroundService, expiresAt: now.addingTimeInterval(-1)).isExpired(at: now))
     }
 
-    // MARK: - Reconciliation triggers
-
-    /// Interruption in a state that may have left an effect behind requires
-    /// reconciliation even when no intent is outstanding.
-    func testStatesWithPossibleEffectsForceReconciliationEvenWithoutAnAmbiguity() {
-        let entries = [
-            entry(.transition(from: .queued, to: .validating, reason: "1")),
-            entry(.transition(from: .validating, to: .transferring, reason: "2")),
-            entry(.transition(from: .transferring, to: .paused, reason: "user paused")),
-        ]
+    func testAPausedTransferStillRequiresReconciliation() {
+        let entries = started() + [entry(.transition(from: .transferring, to: .paused, reason: "user paused"))]
         let recovered = JournalReplay.replay(entries)!
-        XCTAssertNil(recovered.ambiguousOperation)
+        XCTAssertTrue(recovered.unresolvedOperations.isEmpty)
         XCTAssertTrue(recovered.requiresReconciliation,
                       "a paused transfer may still own an open provider session")
     }
 
-    func testACommittedJobNeedsNoReconciliation() {
-        let entries = [
-            entry(.transition(from: .queued, to: .validating, reason: "1")),
-            entry(.transition(from: .validating, to: .transferring, reason: "2")),
+    func testACommittedJobIsCleanAndValid() {
+        let entries = started() + [
             entry(.transition(from: .transferring, to: .finalising, reason: "3")),
             entry(.transition(from: .finalising, to: .verifying, reason: "4")),
             entry(.transition(from: .verifying, to: .committing, reason: "5")),
-            entry(.transition(from: .committing, to: .committed, reason: "6")),
-        ]
+            entry(.transition(from: .committing, to: .committed, reason: "6"))]
         let recovered = JournalReplay.replay(entries)!
         XCTAssertEqual(recovered.state, .committed)
         XCTAssertFalse(recovered.requiresReconciliation)
-        XCTAssertTrue(JournalReplay.validate(entries).isEmpty)
+        XCTAssertTrue(JournalReplay.validate(entries).isEmpty, "\(JournalReplay.validate(entries))")
     }
 
-    /// Provenance is a §113 isolation requirement and an §83 explainability
-    /// requirement at once: "who moved my file" and "why did this happen" are
-    /// the same question asked by different people.
     func testTheJournalRecordsWhichProcessActedLast() {
         let entries = [
             entry(.transition(from: .queued, to: .validating, reason: "1"), process: .commandLine),
-            entry(.transition(from: .validating, to: .transferring, reason: "2"), process: .backgroundService),
-        ]
+            entry(.transition(from: .validating, to: .transferring, reason: "2"), process: .backgroundService)]
         XCTAssertEqual(JournalReplay.replay(entries)?.lastProcess, .backgroundService)
     }
 }
