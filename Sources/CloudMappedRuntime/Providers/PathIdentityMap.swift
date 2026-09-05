@@ -1,5 +1,5 @@
 // =============================================================================
-// CloudMapped — S3Identity.swift
+// CloudMapped — PathIdentityMap.swift
 // Copyright © 2026 MWBM Partners Ltd. All rights reserved.
 // Proprietary and confidential.
 //
@@ -30,12 +30,19 @@
 import Foundation
 import CloudMappedCore
 
-/// CloudMapped's record of which stable identity belongs to which S3 key.
+/// CloudMapped's record of which stable identity belongs to which location.
+///
+/// Shared by every provider that addresses things by a path or a key rather than
+/// by a lasting identifier of its own — S3 and SFTP today. It was written for S3
+/// and made common when SFTP turned out to need exactly the same thing: without
+/// it, a rename with no database behind it returned the OLD location's identity
+/// while a later look-up returned the NEW location's, so one file had two
+/// identities depending on which way you asked. Cross-review R-011 (finding 6).
 ///
 /// An actor because a transfer engine reads and writes this from several jobs at
 /// once, and two jobs minting an identity for the same key simultaneously would
 /// otherwise produce two identities for one file.
-public actor S3IdentityMap {
+public actor PathIdentityMap {
     /// Where identities are kept between runs. Without one, everything here is
     /// forgotten when the app closes.
     private let durable: RemoteItemStore?
@@ -146,12 +153,20 @@ public actor S3IdentityMap {
     /// This is the operation the whole file exists for. `describe` builds the
     /// new record from the old one so the caller decides what changed — for a
     /// rename that is the name, the key and the metadata generation.
+    /// - Parameter alsoMovingWhatIsInside: pass `true` when a FOLDER is being
+    ///   renamed on a provider that addresses things by path, because everything
+    ///   inside it silently changes address too. Without this their records still
+    ///   name the old location, are then read as gone, and the whole folder is
+    ///   re-uploaded as new. Cross-review R-011 (finding 7).
     public func rename(
-        from oldKey: String, to newKey: String, describe: @Sendable (RemoteItem?) -> RemoteItem
+        from oldKey: String, to newKey: String,
+        alsoMovingWhatIsInside: Bool = false,
+        describe: @Sendable (RemoteItem?) -> RemoteItem
     ) async throws -> RemoteItem {
         if let durable {
             return try await durable.rename(
                 connection: connection, from: RemoteItemID(oldKey), to: RemoteItemID(newKey),
+                alsoMovingWhatIsInside: alsoMovingWhatIsInside,
                 describe: describe)
         }
         let previous = itemsByKey[RemoteItemID(oldKey)]
@@ -160,6 +175,26 @@ public actor S3IdentityMap {
         itemsByKey.removeValue(forKey: RemoteItemID(oldKey))
         itemsByKey[RemoteItemID(newKey)] = moved
         keysByIdentity[moved.id] = RemoteItemID(newKey)
+
+        if alsoMovingWhatIsInside {
+            // Same rule as the lasting version: the old address plus a separator,
+            // so `/a/b` moves `/a/b/c` and never `/a/bb`.
+            let oldPrefix = oldKey + "/"
+            let newPrefix = newKey + "/"
+            for (key, item) in itemsByKey where key.rawValue.hasPrefix(oldPrefix) {
+                let moved = RemoteItemID(newPrefix + key.rawValue.dropFirst(oldPrefix.count))
+                let parent = item.parentRemoteID.map { was -> RemoteItemID in
+                    if was.rawValue == oldKey { return RemoteItemID(newKey) }
+                    if was.rawValue.hasPrefix(oldPrefix) {
+                        return RemoteItemID(newPrefix + was.rawValue.dropFirst(oldPrefix.count))
+                    }
+                    return was
+                }
+                itemsByKey.removeValue(forKey: key)
+                itemsByKey[moved] = item.at(moved, under: parent)
+                keysByIdentity[item.id] = moved
+            }
+        }
         return moved
     }
 
@@ -173,6 +208,15 @@ public actor S3IdentityMap {
 }
 
 extension RemoteItem {
+    /// The same item at a different address, keeping everything else.
+    func at(_ remoteID: RemoteItemID, under parentRemoteID: RemoteItemID?) -> RemoteItem {
+        RemoteItem(
+            id: id, provider: provider, connection: connection, remoteID: remoteID,
+            parentRemoteID: parentRemoteID, kind: kind, name: name,
+            sizeInBytes: sizeInBytes, contentGeneration: contentGeneration,
+            metadataGeneration: metadataGeneration, remoteChecksum: remoteChecksum)
+    }
+
     /// The same item under a different stable identity.
     func withIdentity(_ id: UUID) -> RemoteItem {
         RemoteItem(

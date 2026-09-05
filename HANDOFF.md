@@ -5,7 +5,7 @@
 **Goal:** Foundation stage (§233) — governance, documentation, ADRs, CI and
 GitHub state, before any product code. §259 puts deep provider work last.
 
-**Status:** Foundation complete. Phase 1 well under way. **442 tests, 0
+**Status:** Foundation complete. Phase 1 well under way. **577 tests, 0
 failures**, all four CI workflows green.
 
 S3 is a complete provider passing the shared conformance suite. The transfer
@@ -16,10 +16,16 @@ a time per job. Rules for trying again, and for easing off a service having a
 bad time. Downloads carry on from where they stopped — but only when the result
 can be proven afterwards. Uncertainty has somewhere to go other than a guess.
 
-SFTP has started with the piece that matters most: deciding whether the server
-on the other end is really the server. Both gates it raised were answered by the
-owner (D-011, D-012) and `swift-nio-ssh` is now the project's first and only
-external dependency, pinned exactly.
+**SFTP is now a complete provider too**, passing the same shared suite, and it
+is the only one driven against a real server — Apple's own, on this machine, over
+a pipe. Written natively in Swift on `swift-nio-ssh`, the project's first and
+only outside dependency, pinned exactly (D-011, D-012).
+
+That real server earned its keep. Cross-model review R-011 used it to show that
+a shortcut part way along a path escaped the folder the user chose: the old check
+read the TEXT of the path, and text is not where an operation lands. Eighteen
+findings, all accepted. Two cannot be closed inside version 3 of the protocol and
+are recorded as known limits (#71, #72) rather than described as fixed.
 
 ## Done
 
@@ -57,11 +63,10 @@ external dependency, pinned exactly.
 
 ## NEXT
 
-1. **#55 SFTP** — unblocked and started. The host-key trust store is done and
-   tested. Next: the SFTP version-3 message layer, seeded from Citadel's
-   MIT-licensed code and then tested against `/usr/bin/sftp` as the §28 oracle.
-   Citadel's open issue #68 — a ranged read that ignores the length asked for —
-   sits on exactly the primitive `.ranges` depends on, so **test that first**.
+1. **#72 sweep up part-finished uploads.** R-011's fix stopped an unknown
+   outcome deleting a finished temporary file — right, and it means `.part`
+   files now accumulate on purpose. They need the same reconciliation the
+   transfer engine already does, not a tidier that deletes by age.
 2. **#59** — multipart, resume and move as callable operations. SFTP resumes by
    byte offset and S3 by part number, so an API shaped around one will fit the
    other badly; design it with both in the room.

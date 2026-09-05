@@ -157,24 +157,40 @@ CI monitoring stay an explicit step.
 **What exists today** (keep this honest — it changes, and a stale answer here
 misleads the next session):
 
-- The platform library builds and its tests pass — 300 of them: the capability
-  model, the transfer journal and its crash recovery, the type vocabulary,
-  preflight checks, receipts, a SQLite store, and a deterministic fake provider
-  plus the awkward ones used for testing.
+- The platform library builds and its tests pass — **577 of them**: the
+  capability model, the fourteen-state transfer journal and its crash recovery,
+  the type vocabulary, preflight checks, receipts, a SQLite store, and a
+  deterministic fake provider plus the awkward ones used for testing.
 - **S3 is a complete provider and passes §151's shared conformance suite**
-  (11 demonstrated, 1 correctly refused, 0 failures): listing with pagination,
+  (13 demonstrated, 1 correctly refused, 0 failures): listing with pagination,
   upload in one piece or many, streaming download with ranges, rename by
-  copy-then-delete, delete, folders. It has been through cross-model review
-  R-006, which found fifteen real defects, all fixed.
-  **It has still never talked to a real S3 bucket.** It is exercised against a
-  pretend one that speaks the same protocol and is at least as strict.
-- The database now keeps identities between runs: three of §155's seventeen
+  copy-then-delete, delete, folders. Reviewed as R-006 — fifteen real defects,
+  all fixed. **It has still never talked to a real S3 bucket.** It is exercised
+  against a pretend one that speaks the same protocol and is at least as strict.
+- **SFTP is a complete provider and passes the same suite** (13 demonstrated,
+  1 correctly refused), written natively in Swift on `swift-nio-ssh` — the
+  project's first and only external dependency, pinned exactly (D-012).
+  Host-key trust, OpenSSH private key reading, the version 3 message layer, and
+  the provider itself. Unlike S3 it **is** driven against a real server on every
+  test run: Apple's own `/usr/libexec/sftp-server`, over a pipe, no network and
+  no account needed. **What has not happened is a run over a real network.**
+- SFTP has been through R-010 (eleven defects) and R-011 (eighteen). R-011
+  found a path escape by running against that real server rather than by
+  reasoning — see `.openai/REVIEW_LOG.md`. Two of its findings cannot be closed
+  inside version 3 of the protocol and are tracked as known limits (#71, #72),
+  not described as fixed.
+- The database keeps identities between runs: three of §155's seventeen
   entities — accounts, files and folders, and a register of transfers. Values
   are never glued into SQL text.
+- The transfer engine survives interruption at any point, resolves what was
+  unfinished on startup, leases one owner per job, and eases off a service
+  having a bad time. Uncertainty has somewhere to go other than a guess.
 - The desktop application is a window that says the product is not built yet.
   There is no Finder integration, no sync, no transfers.
-- SFTP is not started. Bunkr is blocked on OG-5.
-- Nothing has been signed, notarised or released.
+- Bunkr is blocked on OG-5.
+- Nothing has been signed, notarised or released. Signing material is present in
+  the repository's secrets; notarisation is missing one app-specific password
+  (#70).
 
 Never imply a feature works when it has not been run against a real service.
 

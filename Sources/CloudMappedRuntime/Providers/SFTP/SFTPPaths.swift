@@ -17,11 +17,21 @@
 //   wherever I say" — possibly over the user's own SSH keys, since a great many
 //   SFTP accounts land in a home directory.
 //
-// THE RULE
-//   Everything stays under one folder, and it is checked by looking at the
-//   resulting path rather than by trusting the pieces that made it. A check on
-//   the pieces can be got round by combining innocent-looking ones; a check on
-//   the result cannot.
+// THE RULE, AND THE THING IT DOES NOT COVER
+//   Everything stays under one folder, checked by looking at the resulting path
+//   rather than by trusting the pieces that made it. A check on the pieces can
+//   be got round by combining innocent-looking ones.
+//
+//   **Checking the text of a path is not the same as confinement.** If any part
+//   of the path is a shortcut to somewhere else, the path reads as inside and
+//   the server goes outside. Cross-review R-011 demonstrated it against Apple's
+//   own server: `/etc` on macOS is a shortcut to `/private/etc`, and asking
+//   about `/etc/hosts` succeeds — the "do not follow shortcuts" form of the
+//   question only declines to follow the LAST part, never the ones before it.
+//
+//   So the text check here is a first filter, not the answer. The answer is to
+//   ask the server to resolve the path and check where it actually landed, which
+//   is what `SFTPProvider` does before touching anything.
 // =============================================================================
 
 import Foundation
@@ -36,6 +46,21 @@ public struct SFTPPathSpace: Sendable {
         var bytes = root.bytes
         while bytes.count > 1, bytes.last == 0x2F { bytes.removeLast() }
         self.root = SFTPFilename(bytes: bytes.isEmpty ? [0x2F] : bytes)
+    }
+
+    /// Whether two paths name the same place, allowing for trailing separators.
+    ///
+    /// Compared this way because `/chosen` and `/chosen/` are the same folder,
+    /// and treating them as different let a delete aimed at the second remove
+    /// the root itself. Cross-review R-011.
+    public func isTheSamePlace(_ one: SFTPFilename, as other: SFTPFilename) -> Bool {
+        Self.tidied(one.bytes) == Self.tidied(other.bytes)
+    }
+
+    static func tidied(_ bytes: [UInt8]) -> [UInt8] {
+        var out = bytes
+        while out.count > 1, out.last == 0x2F { out.removeLast() }
+        return out.isEmpty ? [0x2F] : out
     }
 
     /// The path for a name inside a folder.
@@ -67,9 +92,18 @@ public struct SFTPPathSpace: Sendable {
     /// `/home/me-other` counts as inside `/home/me`, which is a different
     /// person's folder.
     public func isInside(_ path: SFTPFilename) -> Bool {
-        let inside = path.bytes
-        let base = root.bytes
+        let inside = Self.tidied(path.bytes)
+        let base = Self.tidied(root.bytes)
         if inside == base { return true }
+
+        // A root of "/" is the whole filesystem, and everything after it follows
+        // the separator that IS the root — so there is no second separator to
+        // look for. Treated separately, because the general rule below rejected
+        // every path under it and made such a root unusable. Cross-review R-011.
+        if base == [0x2F] {
+            return inside.first == 0x2F && !stepsBackUp(inside)
+        }
+
         guard inside.count > base.count else { return false }
         guard Array(inside.prefix(base.count)) == base else { return false }
         // The next byte must be the separator, or this is a sibling whose name

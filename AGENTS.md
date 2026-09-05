@@ -120,8 +120,8 @@ working/*  →  alpha  →  beta  →  release-candidate  →  main
 Keep this honest. It changes, and a stale answer here misleads whoever reads it
 next.
 
-- The platform library builds and its 300 tests pass: the capability model, the
-  transfer journal and its crash recovery, the type vocabulary, preflight
+- The platform library builds and its **577 tests pass**: the capability model,
+  the transfer journal and its crash recovery, the type vocabulary, preflight
   checks, receipts, a SQLite store, and a deterministic fake provider plus the
   deliberately awkward ones used for testing.
 - **S3 is a complete provider** and passes the shared conformance suite every
@@ -129,11 +129,28 @@ next.
   downloads with byte ranges, renames by copy-then-delete, deletes, and handles
   folders. It has been through cross-model review.
   **It has never talked to a real S3 bucket.** Everything is exercised against a
-  pretend one that speaks the same protocol.
+  pretend one that speaks the same protocol and is at least as strict.
+- **SFTP is a complete provider** and passes the same suite. Written natively in
+  Swift rather than by shelling out, on `swift-nio-ssh` — the project's first and
+  only outside dependency, pinned to an exact version. It covers deciding whether
+  the server is really the server, reading OpenSSH private key files, the version
+  3 message layer, and the provider itself.
+  Unlike S3 it **is** driven against a real server on every test run — Apple's
+  own, on this machine, over a pipe, with no network and no account. **What has
+  not happened is a run over a real network.**
+  Two cross-model reviews have been through it. The second found a way for a
+  shortcut part way along a path to reach outside the folder the user chose, by
+  running against that real server rather than by reasoning about the code. Two
+  of its findings cannot be fixed inside version 3 of the protocol and are
+  written down as known limits rather than called fixed.
 - The database keeps file identities between runs — three of the seventeen kinds
   of record the brief eventually wants.
+- The transfer engine survives being interrupted at any point, sorts out what was
+  left unfinished when it next starts, gives each job one owner at a time, and
+  eases off a service that is having a bad time.
 - The desktop application is a window saying the product is not built yet. There
   is no Finder integration, no sync, no transfers.
-- SFTP is not started. Bunkr is blocked on an open question about its terms of
-  service.
-- Nothing has been signed, notarised or released.
+- Bunkr is blocked on an open question about its terms of service.
+- Nothing has been signed, notarised or released. The material needed to sign
+  is in the repository's secrets; notarisation is still missing one
+  app-specific password.

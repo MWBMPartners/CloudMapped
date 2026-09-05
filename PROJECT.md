@@ -183,7 +183,7 @@ Tracking §233–§245. Only Foundation is in flight.
 
 **2026-09-05 (afternoon).** Foundation complete; **Phase 1 well under way**.
 
-**368 tests, 0 failures.** All four CI workflows green on `macos-15`.
+**577 tests, 0 failures.** All four CI workflows green on `macos-15`.
 
 ### What works now
 
@@ -195,6 +195,30 @@ Awkward names round-trip: combining marks, emoji, right-to-left scripts, `&`,
 `+`, `=`. **It has never talked to a real S3 bucket** — everything runs against
 an in-memory stand-in that speaks the same protocol and is at least as strict as
 the real one.
+
+**SFTP is a complete provider** and passes the same suite — 13 checks
+demonstrated, 1 correctly refused. Written natively in Swift rather than by
+shelling out to `scp`, on `swift-nio-ssh`, the project's first and only outside
+dependency (D-012), pinned to an exact version. It covers deciding whether the
+server on the other end is really the server, reading OpenSSH private key files,
+the version 3 message layer, and the provider itself. An upload is written under
+a temporary name and renamed into place, because an SFTP write otherwise goes
+straight to the final name and an interruption leaves something that looks
+complete and is not.
+
+Unlike S3, **SFTP is driven against a real server on every test run** — Apple's
+own `/usr/libexec/sftp-server`, over a pipe, with no network and no account. That
+matters more than it sounds: cross-model review R-011 found a way for a shortcut
+part way along a path to reach outside the folder the user chose, and it found it
+by asking that real server rather than by reasoning about the code. A check on
+how a path READS is not a check on where it GOES. The provider now asks the
+server where each path actually lands. **What has not happened is a run over a
+real network.**
+
+Two of R-011's eighteen findings cannot be closed inside version 3 of the
+protocol — it offers no way to open a path without following shortcuts, and no
+way to rename by an open handle. They are written down as known limits (#71,
+#72), not called fixed.
 
 **The transfer engine survives a laptop lid closing.** Write down what is about
 to be attempted, attempt it, write down what happened — in that order, so a
@@ -338,6 +362,7 @@ and checking the answer is not the same as asking it.
 | 2026-09-05 | `working/foundation` | `ee612cf` | R-002 corrections swept through the whole documentation set. |
 | 2026-09-05 | `working/foundation` | `006f1f3` | §36 capability intersection + the ADR-0013 CI boundary gate. |
 | 2026-09-05 | `working/foundation` | `8a54dc7` | §65 transfer journal state machine, 23 tests green. |
+| 2026-09-05 | `working/foundation` | *(this)* | SFTP complete and passing §151 against Apple's own server; R-010 (11 findings) and R-011 (18) applied. R-011 proved a path escape against the real server; confinement now asks the server where a path lands. |
 
 ---
 

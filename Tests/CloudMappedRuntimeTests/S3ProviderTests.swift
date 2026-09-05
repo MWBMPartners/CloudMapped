@@ -24,7 +24,7 @@ final class S3ProviderTests: XCTestCase {
     private func make(
         _ service: InMemoryS3,
         planner: S3MultipartPlanner = S3MultipartPlanner(),
-        identities: S3IdentityMap? = nil
+        identities: PathIdentityMap? = nil
     ) -> S3Provider {
         let connection = S3Connection(
             id: connectionID,
@@ -399,16 +399,16 @@ final class S3ProviderTests: XCTestCase {
     /// Two runs looking at the same unrenamed object must agree about what it
     /// is, or every restart looks like the whole bucket changed.
     func testTheSameObjectGetsTheSameIdentityOnEveryRun() {
-        let first = S3IdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
-        let second = S3IdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
+        let first = PathIdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
+        let second = PathIdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
         XCTAssertEqual(first, second)
     }
 
     /// §42: two accounts on the same provider are different scopes. The same key
     /// in two accounts is two different files and must never be merged.
     func testTheSameKeyInADifferentAccountIsADifferentFile() {
-        let mine = S3IdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
-        let theirs = S3IdentityMap.derivedIdentity(connection: UUID(), key: "a/b.txt")
+        let mine = PathIdentityMap.derivedIdentity(connection: connectionID, key: "a/b.txt")
+        let theirs = PathIdentityMap.derivedIdentity(connection: UUID(), key: "a/b.txt")
         XCTAssertNotEqual(mine, theirs)
     }
 
@@ -692,7 +692,7 @@ final class S3ProviderTests: XCTestCase {
         do {
             let items = try openTheApp()
             try await items.rememberConnection(id: connectionID, provider: "s3", label: "Test bucket")
-            let provider = make(service, identities: S3IdentityMap(
+            let provider = make(service, identities: PathIdentityMap(
                 connection: connectionID, durable: items))
             firstIdentity = try await provider.upload(
                 InMemoryPayload("my important file"), name: "notes.txt",
@@ -701,7 +701,7 @@ final class S3ProviderTests: XCTestCase {
 
         // --- Second run, everything in memory thrown away ---
         let items = try openTheApp()
-        let provider = make(service, identities: S3IdentityMap(
+        let provider = make(service, identities: PathIdentityMap(
             connection: connectionID, durable: items))
 
         let listed = try await provider.listContainer(nil, pageToken: nil)

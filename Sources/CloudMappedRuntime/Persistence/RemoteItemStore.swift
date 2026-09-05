@@ -140,9 +140,19 @@ public actor RemoteItemStore {
     }
 
     @discardableResult
+    /// Moves a record from one location to another, keeping its identity.
+    ///
+    /// - Parameter alsoMovingWhatIsInside: pass `true` when the thing being
+    ///   renamed is a FOLDER on a provider that addresses items by path. Renaming
+    ///   such a folder silently changes the address of everything inside it, and
+    ///   without this the records for those still name the old location. They
+    ///   would then be treated as gone, and everything under the folder would be
+    ///   re-uploaded as new — which is exactly the failure §73 exists to stop.
+    ///   Cross-review R-011 (finding 7).
     public func rename(
         connection: UUID, from oldRemoteID: RemoteItemID, to newRemoteID: RemoteItemID,
         at moment: Date = Date(),
+        alsoMovingWhatIsInside: Bool = false,
         describe: @Sendable (RemoteItem?) -> RemoteItem
     ) throws -> RemoteItem {
         try store.inTransaction {
@@ -202,6 +212,10 @@ public actor RemoteItemStore {
                         "renaming \(oldRemoteID) changed \(self.store.lastChangeCount) records "
                         + "when it should have changed exactly one")
                 }
+                if alsoMovingWhatIsInside {
+                    try self.moveWhatIsInside(
+                        connection: connection, from: oldRemoteID, to: newRemoteID)
+                }
                 return moved
             }
 
@@ -212,6 +226,39 @@ public actor RemoteItemStore {
             try self.write(settled, at: moment)
             return settled
         }
+    }
+
+    /// Re-addresses every record living under a folder that has just moved.
+    ///
+    /// The old and new addresses are compared as plain text with a separator
+    /// after them, so `/a/b` moves `/a/b/c` but never `/a/bb`. `substr` is used
+    /// rather than a pattern match because a pattern match would need every
+    /// wildcard character in a file name escaped, and a file name is untrusted
+    /// input (§160) — one missed escape and the query means something else.
+    ///
+    /// The parent link is re-addressed the same way, so the direct children of
+    /// the moved folder still point at it.
+    private func moveWhatIsInside(
+        connection: UUID, from oldRemoteID: RemoteItemID, to newRemoteID: RemoteItemID
+    ) throws {
+        let oldPrefix = oldRemoteID.rawValue + "/"
+        let newPrefix = newRemoteID.rawValue + "/"
+        let width = Int64(oldPrefix.count)
+        try store.run("""
+            UPDATE remote_items SET
+                remote_id = ? || substr(remote_id, ?),
+                parent_remote_id = CASE
+                    WHEN parent_remote_id = ? THEN ?
+                    WHEN substr(parent_remote_id, 1, ?) = ? THEN ? || substr(parent_remote_id, ?)
+                    ELSE parent_remote_id
+                END
+            WHERE connection = ? AND substr(remote_id, 1, ?) = ?;
+            """, [
+                .text(newPrefix), .integer(width + 1),
+                .text(oldRemoteID.rawValue), .text(newRemoteID.rawValue),
+                .integer(width), .text(oldPrefix), .text(newPrefix), .integer(width + 1),
+                .text(connection.uuidString), .integer(width), .text(oldPrefix),
+            ])
     }
 
     /// Forgets a location, after whatever was there is gone.

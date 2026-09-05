@@ -44,17 +44,28 @@ private final class RealServerPipe: @unchecked Sendable {
         process.currentDirectoryURL = folder
         try process.run()
 
-        // Everything the server says goes to the same splitter the real
+        // Everything the server says goes through the same splitter the real
         // connection uses, so the framing is exercised exactly as it would be.
+        //
+        // The splitter lives on THIS thread, the one and only reader, which is
+        // the same arrangement the real connection has — there, it lives on the
+        // event loop. Putting it anywhere that two things can reach at once is
+        // what cross-review R-011 (finding 15) found in the real connection.
         let handle = fromServer.fileHandleForReading
         let sink = inbound
         let thread = Thread {
+            var framer = SFTPFramer()
             while true {
                 let piece = handle.availableData
                 if piece.isEmpty { break }
-                let bytes = Array(piece)
                 let done = DispatchSemaphore(value: 0)
-                Task { await sink.accept(bytes); done.signal() }
+                guard let messages = framer.accept(Array(piece)) else {
+                    Task { await sink.theStreamIsUnreadable(); done.signal() }
+                    done.wait()
+                    break
+                }
+                guard !messages.isEmpty else { continue }
+                Task { await sink.accept(messages: messages); done.signal() }
                 done.wait()
             }
             Task { await sink.connectionEnded("the server stopped") }
@@ -79,6 +90,9 @@ final class SFTPProviderTests: XCTestCase {
     private var folder: URL!
     private var pipe: RealServerPipe!
     private var provider: SFTPProvider!
+    /// Kept so a test can ask the server something directly, which is how the
+    /// confinement tests prove the hole they close is real.
+    private var talk: SFTPConversation!
     private let account = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
     override func setUp() async throws {
@@ -93,6 +107,7 @@ final class SFTPProviderTests: XCTestCase {
         self.pipe = pipe
 
         let talk = SFTPConversation(send: { bytes in try pipe.send(bytes) })
+        self.talk = talk
         await inbound.deliverTo(talk)
 
         // The opening handshake, exactly as a real connection does it.
@@ -113,10 +128,30 @@ final class SFTPProviderTests: XCTestCase {
         pipe?.stop()
         pipe = nil
         provider = nil
+        talk = nil
         try? FileManager.default.removeItem(at: folder)
     }
 
     private func onDisk(_ name: String) -> URL { folder.appendingPathComponent(name) }
+
+    /// The chosen folder as the SERVER sees it.
+    ///
+    /// On macOS the temporary directory sits under `/var`, and `/var` is itself
+    /// a shortcut to `/private/var`. The provider resolves the chosen folder once
+    /// and works in resolved terms from then on, so a test that builds paths from
+    /// the unresolved spelling is refused for the wrong reason — it would pass
+    /// with the confinement removed. Every test below that constructs a path by
+    /// hand starts here instead.
+    ///
+    /// `realpath` is called directly rather than through Foundation's
+    /// `resolvingSymlinksInPath`, because that method has a special case for
+    /// `/private` and hands back `/var/...` — the very spelling being resolved
+    /// away. This is the same call the server itself makes.
+    private var resolvedFolder: String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(folder.path, &buffer) != nil else { return folder.path }
+        return String(cString: buffer)
+    }
 
     // MARK: - The shared suite, against a real server
 
@@ -525,5 +560,256 @@ private final class OneShot: @unchecked Sendable {
         if given { return false }
         given = true
         return true
+    }
+}
+
+// =============================================================================
+// Tests for what cross-model review R-011 found.
+//
+// Each of these fails against the code as it was before that review. They are
+// written against Apple's real SFTP server, so they show what a server actually
+// does rather than what a stand-in was told to do — which matters here, because
+// the escape below was originally found by asking the real server and would have
+// been missed by any pretend one written from the same wrong assumption.
+// =============================================================================
+extension SFTPProviderTests {
+
+    /// A shortcut PART WAY ALONG a path used to carry the whole operation
+    /// outside the chosen folder.
+    ///
+    /// The old check read the text of the path — does it start with the chosen
+    /// folder, does it ever step back up — and the text says `/chosen/link/x` is
+    /// inside `/chosen`. It is not, if `link` points somewhere else.
+    ///
+    /// The test proves both halves. First it shows the server really will follow
+    /// the shortcut, by asking it directly and getting the outside file's real
+    /// size back — so this is not a theoretical hole. Then it shows the provider
+    /// refuses the same question.
+    func testAShortcutPartWayAlongAPathCannotReachOutsideTheChosenFolder() async throws {
+        let outside = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("cm-sftp-outside-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: outside) }
+
+        let secret = "this file is not in the folder the user chose"
+        try secret.write(to: outside.appendingPathComponent("secret.txt"),
+                         atomically: true, encoding: .utf8)
+        try FileManager.default.createSymbolicLink(
+            at: onDisk("link"), withDestinationURL: outside)
+
+        let reachedThroughTheLink = resolvedFolder + "/link/secret.txt"
+
+        // THE CONTROL, FIRST. Without it this test could pass because the file
+        // was never reachable, rather than because the provider refused —
+        // and it would then go on passing with the confinement taken out again.
+        //
+        // Asked directly, in the very form the old code relied on: the one that
+        // does NOT follow shortcuts. It still finds the outside file, because
+        // that form only declines to follow the LAST part of a path. Every part
+        // before it is followed as a matter of course.
+        let asTheServerSeesIt = try await talk.askForAttributes {
+            SFTPRequest.statWithoutFollowingLinks(
+                id: $0, path: SFTPFilename(bytes: Array(reachedThroughTheLink.utf8)))
+        }
+        XCTAssertEqual(asTheServerSeesIt.sizeInBytes, UInt64(secret.utf8.count),
+                       "the control failed: the server did not follow the shortcut, so this "
+                       + "test would pass even with the confinement removed")
+
+        // AND NOW THE PROVIDER, asked the same question.
+        do {
+            _ = try await provider.describe(RemoteItemID(reachedThroughTheLink))
+            XCTFail("the provider reached a file outside the chosen folder")
+        } catch ProviderError.permissionDenied {
+            // Correct — refused, rather than reported as "nothing there". The
+            // difference matters: a caller told "nothing there" may go on to
+            // create something at that path, which would write outside the
+            // folder the user chose.
+        }
+    }
+
+    /// Naming the chosen folder with a trailing separator used to be treated as
+    /// a different place, and deleting it removed the user's whole folder.
+    func testTheChosenFolderCannotBeDeletedByNamingItWithATrailingSlash() async throws {
+        for spelling in [resolvedFolder, resolvedFolder + "/", resolvedFolder + "//"] {
+            do {
+                try await provider.delete(RemoteItemID(spelling))
+                XCTFail("deleting the chosen folder itself was allowed, spelled \(spelling)")
+            } catch ProviderError.permissionDenied {
+                // Correct.
+            }
+        }
+        var isFolder: ObjCBool = false
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder),
+            "the chosen folder was removed")
+        XCTAssertTrue(isFolder.boolValue)
+    }
+
+    /// A source that produces fewer bytes than it promised must not be published.
+    ///
+    /// The old code wrote what it got, renamed it into place and reported
+    /// success, so a file that was cut short looked complete. If the user had
+    /// asked for their local copy to be removed afterwards, the short one was
+    /// the only copy left (§254).
+    func testASourceThatStopsShortIsNotPublished() async throws {
+        let liar = ShortSource(claims: 5000, actuallyProduces: 12)
+        do {
+            _ = try await provider.upload(liar, name: "short.txt", to: nil,
+                                          maximumChunkBytes: 4096)
+            XCTFail("a source that produced 12 of its promised 5000 bytes was published")
+        } catch ProviderError.integrityFailure {
+            // Correct.
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: onDisk("short.txt").path),
+                       "the destination must be untouched")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertTrue(leftovers.isEmpty,
+                      "the half-written temporary file should have been cleared up, "
+                      + "found: \(leftovers)")
+    }
+
+    /// A page token from one folder used to work on another, returning the first
+    /// folder's contents labelled as the second's.
+    func testAPageTokenIsRefusedWhenUsedOnADifferentFolder() async throws {
+        let one = try await provider.createContainer(named: "one", in: nil)
+        let two = try await provider.createContainer(named: "two", in: nil)
+        for index in 0..<3 {
+            _ = try await provider.upload(InMemoryPayload(Data("x".utf8)),
+                                          name: "file-\(index).txt", to: one.remoteID,
+                                          maximumChunkBytes: 4096)
+        }
+        let firstPage = try await provider.listContainer(one.remoteID, pageToken: nil)
+        let token = try XCTUnwrap(firstPage.nextPageToken)
+
+        do {
+            _ = try await provider.listContainer(two.remoteID, pageToken: token)
+            XCTFail("a token issued for one folder was accepted for another")
+        } catch ProviderError.invalidPageToken {
+            // Correct.
+        }
+    }
+
+    /// A page token names a position the server is holding, and reading it moves
+    /// that position. Using one twice used to skip a whole page silently.
+    func testAPageTokenCannotBeUsedTwice() async throws {
+        let folderItem = try await provider.createContainer(named: "pages", in: nil)
+        for index in 0..<3 {
+            _ = try await provider.upload(InMemoryPayload(Data("x".utf8)),
+                                          name: "file-\(index).txt", to: folderItem.remoteID,
+                                          maximumChunkBytes: 4096)
+        }
+        let first = try await provider.listContainer(folderItem.remoteID, pageToken: nil)
+        let token = try XCTUnwrap(first.nextPageToken)
+        _ = try await provider.listContainer(folderItem.remoteID, pageToken: token)
+
+        do {
+            _ = try await provider.listContainer(folderItem.remoteID, pageToken: token)
+            XCTFail("the same page token was accepted a second time")
+        } catch ProviderError.invalidPageToken {
+            // Correct.
+        }
+    }
+
+    /// Without a database behind it, a rename used to return the OLD path's
+    /// identity while a later look-up returned the NEW path's — one file with
+    /// two identities depending on how you asked.
+    func testAnIdentitySurvivesARenameEvenWithNoDatabase() async throws {
+        let made = try await provider.upload(InMemoryPayload(Data("hello".utf8)),
+                                             name: "before.txt", to: nil,
+                                             maximumChunkBytes: 4096)
+        let renamed = try await provider.rename(made.remoteID, to: "after.txt")
+        XCTAssertEqual(renamed.id, made.id, "the identity did not travel with the file")
+
+        let lookedUpAgain = try await provider.describe(renamed.remoteID)
+        XCTAssertEqual(lookedUpAgain?.id, made.id,
+                       "asking again gave a different identity from the rename's answer")
+    }
+
+    /// Renaming a folder changes the address of everything inside it. Those
+    /// records used to keep naming the old address, so every file under a
+    /// renamed folder read as deleted-and-new and would be uploaded again.
+    func testRenamingAFolderCarriesItsContentsIdentitiesWithIt() async throws {
+        let made = try await provider.createContainer(named: "before", in: nil)
+        let inside = try await provider.upload(InMemoryPayload(Data("hello".utf8)),
+                                               name: "kept.txt", to: made.remoteID,
+                                               maximumChunkBytes: 4096)
+        _ = try await provider.rename(made.remoteID, to: "after")
+
+        let movedTo = RemoteItemID(resolvedFolder + "/after/kept.txt")
+        let found = try await provider.describe(movedTo)
+        XCTAssertEqual(found?.id, inside.id,
+                       "the file inside the renamed folder was given a new identity, "
+                       + "which a sync would act on by uploading it all over again")
+    }
+}
+
+extension SFTPProviderTests {
+
+    /// A rename used to carry the OLD "has this changed?" marker across, on the
+    /// reasoning that a rename does not move bytes. True of the rename, false of
+    /// everything else: if the file was written to after it was last looked at,
+    /// the carried-over marker says "unchanged" about content that did change,
+    /// and the new bytes are never fetched.
+    func testARenameReportsTheMarkerAsItIsNowNotAsItWas() async throws {
+        let made = try await provider.upload(InMemoryPayload("hello"), name: "before.txt",
+                                             to: nil, maximumChunkBytes: 64)
+
+        // Something else changes the file — another program, another person,
+        // anything at all. The size changes, so this is visible to the only
+        // marker version 3 makes available.
+        let handle = try FileHandle(forWritingTo: onDisk("before.txt"))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(" and then some more".utf8))
+        try handle.close()
+
+        let renamed = try await provider.rename(made.remoteID, to: "after.txt")
+        XCTAssertEqual(renamed.id, made.id, "a rename is still not a replacement")
+        XCTAssertNotEqual(
+            renamed.contentGeneration, made.contentGeneration,
+            "the rename reported the content as unchanged when it had changed, so nothing "
+            + "downstream would ever fetch the new bytes")
+    }
+
+    /// Asking for more than the file holds used to be reported back as though
+    /// all of it would be served. A caller resuming a transfer trusts that
+    /// figure to decide where the next piece starts.
+    func testARangeReachingPastTheEndReportsWhatWillActuallyBeServed() async throws {
+        let made = try await provider.upload(InMemoryPayload("0123456789"), name: "ten.txt",
+                                             to: nil, maximumChunkBytes: 64)
+        let asked = try XCTUnwrap(ByteRange(lowerBound: 4, upperBound: 1000))
+        let stream = try await provider.download(made.remoteID, range: asked)
+
+        XCTAssertEqual(stream.servedRange?.upperBound, 10,
+                       "the provider claimed it would serve up to byte 1000 of a 10-byte file")
+        XCTAssertEqual(stream.servedRange?.lowerBound, 4)
+        let bytes = try await stream.collect(limit: 4096)
+        XCTAssertEqual(String(data: bytes, encoding: .utf8), "456789",
+                       "and what actually arrived must match what was promised")
+    }
+}
+
+/// A source that says one thing about its length and does another.
+private struct ShortSource: PayloadSource {
+    let claims: Int64
+    let actuallyProduces: Int
+    var totalBytes: Int64? { claims }
+    func chunks(ofAtMost limit: Int) -> ByteChunks {
+        let count = actuallyProduces
+        return ByteChunks {
+            let sent = SentOnce()
+            return {
+                guard await sent.notYet() else { return nil }
+                return Data(repeating: 0x61, count: count)
+            }
+        }
+    }
+}
+
+/// Says yes once and no afterwards.
+private actor SentOnce {
+    private var used = false
+    func notYet() -> Bool {
+        defer { used = true }
+        return !used
     }
 }

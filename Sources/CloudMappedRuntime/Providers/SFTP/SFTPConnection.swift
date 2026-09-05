@@ -165,10 +165,20 @@ public actor SFTPConnection {
             child = try await withCheckedThrowingContinuation { continuation in
                 let promise = connection.eventLoop.makePromise(of: Channel.self)
                 promise.futureResult.whenComplete { continuation.resume(with: $0) }
-                handler.createChannel(promise, channelType: .session) { channel, _ in
-                    channel.eventLoop.makeCompletedFuture {
-                        try channel.pipeline.syncOperations.addHandler(
-                            SFTPBytesHandler(arrived: arrived))
+                // ASKED FOR FROM THE LOOP THAT OWNS THE CONNECTION.
+                //
+                // This handler keeps its state without any locking, on the
+                // understanding that only one thread ever touches it — the one
+                // running its event loop. Calling in from somewhere else reads
+                // and writes that state from two threads at once. It usually
+                // works, which is the worst property a bug like this can have.
+                // Cross-review R-011 (finding 14).
+                connection.eventLoop.execute {
+                    handler.createChannel(promise, channelType: .session) { channel, _ in
+                        channel.eventLoop.makeCompletedFuture {
+                            try channel.pipeline.syncOperations.addHandler(
+                                SFTPBytesHandler(arrived: arrived))
+                        }
                     }
                 }
             }
@@ -234,21 +244,29 @@ public actor SFTPConnection {
 /// to match it against, because the handshake carries no request number — so it
 /// is handled separately rather than bent into the same machinery.
 actor InboundBytes {
-    private var framer = SFTPFramer()
     private var opening: SFTPResponse?
     private var conversation: SFTPConversation?
     private var streamIsBroken = false
 
-    func accept(_ bytes: [UInt8]) async {
+    /// Takes whole messages, never raw bytes.
+    ///
+    /// WHY THE SPLITTING HAPPENS ELSEWHERE. It used to happen here, with the
+    /// network handler doing `Task { await accept(bytes) }` for each piece that
+    /// arrived. Those tasks are independent, and nothing makes them run in the
+    /// order they were created — so the second half of a message could be fed in
+    /// before the first. The splitter would then read a length field out of the
+    /// middle of somebody's file, and every message after that point would be
+    /// nonsense. It would work almost always and fail under load, which is the
+    /// worst way for this to fail. Cross-review R-011 (finding 15).
+    ///
+    /// Splitting now happens in the network handler itself, which is run by one
+    /// thread and in order, so the byte stream is put back together correctly by
+    /// construction. What arrives here is a list of complete messages, and their
+    /// order no longer matters: every answer carries the number of the question
+    /// it belongs to, and `SFTPConversation` matches on that number rather than
+    /// on arrival order.
+    func accept(messages: [(kind: UInt8, body: [UInt8])]) async {
         guard !streamIsBroken else { return }
-        guard let messages = framer.accept(bytes) else {
-            // A length that cannot be real means there is no way to find where
-            // the next message starts. Guessing would produce nonsense that
-            // looks like data.
-            streamIsBroken = true
-            await conversation?.somethingUnreadableArrived()
-            return
-        }
         for message in messages {
             guard let response = SFTPResponseReader.read(kind: message.kind, body: message.body) else {
                 streamIsBroken = true
@@ -265,6 +283,16 @@ actor InboundBytes {
             // rather than kept, because keeping it would mean matching it to
             // whatever happens to be asked first.
         }
+    }
+
+    /// The splitter could not make sense of the stream.
+    ///
+    /// A length that cannot be real means there is no way to find where the next
+    /// message starts. Guessing would produce nonsense that looks like data.
+    func theStreamIsUnreadable() async {
+        guard !streamIsBroken else { return }
+        streamIsBroken = true
+        await conversation?.somethingUnreadableArrived()
     }
 
     func deliverTo(_ conversation: SFTPConversation) { self.conversation = conversation }
@@ -284,11 +312,17 @@ actor InboundBytes {
     }
 }
 
-/// Moves bytes off the SSH channel and into the framer.
+/// Splits the arriving bytes into whole messages and passes those on.
+///
+/// The splitting happens HERE, not further in, because this runs on the
+/// connection's own event loop — one thread, in order. See `InboundBytes.accept`
+/// for what went wrong when it happened further in.
 final class SFTPBytesHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = SSHChannelData
 
     private let arrived: InboundBytes
+    /// Only ever touched from the event loop, which is why it needs no lock.
+    private var framer = SFTPFramer()
 
     init(arrived: InboundBytes) { self.arrived = arrived }
 
@@ -297,9 +331,13 @@ final class SFTPBytesHandler: ChannelInboundHandler, @unchecked Sendable {
         // A server's own log goes down a separate stream. Feeding it into the
         // protocol would desynchronise everything after it.
         guard piece.type == .channel, case let .byteBuffer(buffer) = piece.data else { return }
-        let bytes = Array(buffer.readableBytesView)
         let arrived = self.arrived
-        Task { await arrived.accept(bytes) }
+        guard let messages = framer.accept(Array(buffer.readableBytesView)) else {
+            Task { await arrived.theStreamIsUnreadable() }
+            return
+        }
+        guard !messages.isEmpty else { return }
+        Task { await arrived.accept(messages: messages) }
     }
 
     func channelInactive(context: ChannelHandlerContext) {

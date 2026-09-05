@@ -70,7 +70,7 @@ public struct S3Provider: StorageProvider {
     private let connection: S3Connection
     private let transport: S3Transport
     private let planner: S3MultipartPlanner
-    private let identities: S3IdentityMap
+    private let identities: PathIdentityMap
     /// Where "now" comes from. Injected so a test signs against a fixed instant
     /// and gets the same bytes every run.
     private let clock: @Sendable () -> Date
@@ -79,14 +79,14 @@ public struct S3Provider: StorageProvider {
         connection: S3Connection,
         sender: any HTTPSending,
         planner: S3MultipartPlanner = S3MultipartPlanner(),
-        identities: S3IdentityMap? = nil,
+        identities: PathIdentityMap? = nil,
         supportState: ProviderSupportState = .experimental,
         clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.connection = connection
         self.transport = S3Transport(sender: sender, endpoint: connection.endpoint)
         self.planner = planner
-        self.identities = identities ?? S3IdentityMap(connection: connection.id)
+        self.identities = identities ?? PathIdentityMap(connection: connection.id)
         self.clock = clock
         self.manifest = ProviderManifest(
             id: Self.identifier,
@@ -563,7 +563,7 @@ public struct S3Provider: StorageProvider {
 
         let renamed = try await identities.rename(from: oldKey, to: newKey) { previous in
             RemoteItem(
-                id: previous?.id ?? S3IdentityMap.derivedIdentity(
+                id: previous?.id ?? PathIdentityMap.derivedIdentity(
                     connection: connection.id, key: newKey),
                 provider: Self.identifier, connection: connection.id,
                 remoteID: RemoteItemID(newKey),
@@ -681,7 +681,7 @@ public struct S3Provider: StorageProvider {
         let tag = etag.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
         let parent = Self.parentKey(of: key)
         let observed = RemoteItem(
-            id: S3IdentityMap.derivedIdentity(connection: connection.id, key: key),
+            id: PathIdentityMap.derivedIdentity(connection: connection.id, key: key),
             provider: Self.identifier, connection: connection.id,
             remoteID: RemoteItemID(key), parentRemoteID: parent.map { RemoteItemID($0) },
             kind: kind, name: Self.displayName(of: key), sizeInBytes: size,

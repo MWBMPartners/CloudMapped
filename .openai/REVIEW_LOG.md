@@ -657,6 +657,84 @@ a credential reaches a command line.
 
 ---
 
+## R-011 — the SFTP provider
+
+**Reviewed:** 2026-09-05 · **By:** Codex (`codex exec`) · **Scope:**
+`SFTPProvider`, `SFTPPaths`, `SFTPConnection` and their tests.
+
+**Findings: 18. Accepted: 18. Rejected: 0.** Thirteen were rated most serious.
+Two of the eighteen cannot be fully closed inside version 3 of the protocol and
+are recorded as known limits (#71, #72) rather than described as fixed.
+
+This was the most valuable review so far, and the reason is worth stating: it
+did not read the code and reason about it. It ran the code against Apple's own
+SFTP server and modelled the path rules in Python. The most serious finding was
+**demonstrated, not argued**.
+
+### The one that mattered most
+
+**A shortcut part way along a path escaped the folder the user chose.** The
+check asked whether the path READ as being inside — does it start with the
+chosen folder, does it ever step back up. It does not follow that the operation
+lands inside. If any part of the path is a shortcut to somewhere else, the text
+says inside and the server goes elsewhere.
+
+The provider did look for shortcuts, using the form of the question that does
+not follow them. That form only declines to follow the LAST part of a path.
+Every part before it is followed as a matter of course — which the review proved
+by asking the real server about `/etc/hosts` on macOS, where `/etc` is a
+shortcut to `/private/etc`, and getting an answer.
+
+The fix asks the server where a path actually lands and checks that. The test
+for it asks the server directly first, as a control, so it cannot pass merely
+because the file was unreachable — and it was verified to fail with the fix
+removed.
+
+### All eighteen
+
+| # | What it was | What was done |
+|---|---|---|
+| 1 | A shortcut part way along a path escaped the chosen folder | the server is asked where the path lands; the answer is checked, not the text |
+| 2 | The shortcut check at the end of a path had a gap between checking and using | a shortcut is never acted THROUGH at all; the remaining gap is inherent to the protocol (#71) |
+| 3 | A failed rename deleted the finished temporary file **unconditionally**, including when the outcome was unknown | removed only when the server actually said no; otherwise left, and the error names where it is |
+| 4 | The rename that publishes an upload names the temporary file by path after letting go of its handle | not closable — version 3 has no rename-by-handle (#71) |
+| 5 | A source that stopped short was published as a complete file | the promised length is checked against what arrived; nothing is published if they differ |
+| 6 | Without a database, a rename returned the OLD path's identity while a later look-up returned the NEW path's | the identity map S3 already had is now shared by both |
+| 7 | Renaming a folder left everything inside it named at the old address, so a whole folder would be re-uploaded | the rename carries the contents' records with it |
+| 8 | A rename carried the old "has this changed?" marker across, hiding a change made in between | the marker is taken from a fresh look |
+| 9 | A listing token worked on any folder, and worked more than once | bound to its folder, and used up |
+| 10 | An entry that failed a check silently vanished, so a listing read as complete and was short | the listing fails instead |
+| 11 | Handing out a read offset and moving it on were two steps, so overlapping reads got the same offset | one indivisible step, and an overlapping read is refused |
+| 12 | A reply longer than asked for was accepted, and the served range was reported as the range requested | over-long replies refused; the range is trimmed to the size |
+| 13 | A size from the server was converted in a way that STOPS THE PROGRAM if it does not fit | converted in the way that gives back nothing instead |
+| 14 | The SSH channel was created from off its own event loop, touching unlocked state from two threads | created on the loop that owns it |
+| 15 | Each arriving piece of the stream was handed on in its own task, and nothing kept them in order | the stream is split in the network handler, which runs in order |
+| 16 | A root of `/` rejected everything under it; a trailing separator let a delete remove the chosen folder | both handled |
+| 17 | Part-finished uploads and server handles were not always let go of | handles fixed earlier; the leftover files now need a sweep (#72) |
+| 18 | The upload-visibility test could pass without observing the upload | already fixed before this review landed — a control plus a sample count |
+
+### What the review confirmed as correct
+
+The temp-then-rename shape itself, the refusal to claim a checksum, the message
+numbers, and the identity derivation. It found no defect in the host-key
+handling or the private key reader, both of which R-010 had already been
+through.
+
+### On finding 18, and one of my own
+
+Finding 18 was already fixed when the review landed, because R-010's fixes
+overlapped it. It is recorded as accepted rather than quietly dropped.
+
+Separately, three tests written FOR these fixes were themselves wrong on the
+first attempt: they built paths from the unresolved temporary directory, so two
+of them would have passed with the confinement removed. macOS reports its
+temporary directory under `/var`, which is itself a shortcut to `/private/var`,
+and Foundation's own `resolvingSymlinksInPath` collapses `/private` back out
+again. Calling `realpath` directly fixed it. Worth recording because it is the
+same mistake the code made — trusting how a path reads.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -666,4 +744,4 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 |---|---|---|
 | R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
 | R-005 | CI and security workflows | complete |
-| R-011 | The SFTP connection and the provider conformance, once written | pending |
+| R-012 | The transfer engine once it drives a real provider end to end | pending |
