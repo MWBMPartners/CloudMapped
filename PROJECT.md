@@ -181,34 +181,76 @@ Tracking §233–§245. Only Foundation is in flight.
 
 *(overwritten on every update, never appended)*
 
-**2026-09-05.** **Foundation is complete** except for two things outside the
-project's control: the nine open gates, and one manual step only the owner can
-take (creating the GitHub wiki's first page — GitHub has no API for it).
+**2026-09-05 (afternoon).** Foundation complete; **Phase 1 well under way**.
 
-Twenty-two Foundation issues closed. Landed: the brief preserved verbatim with a
-CI gate enforcing §185 immutability; the §188 documentation set; fifteen ADRs;
-the `.claude/` agent context; four CI workflows — governance, swift, security
-and security-backport — all green; 44 labels, 13 milestones and a project board.
+**368 tests, 0 failures.** All four CI workflows green on `macos-15`.
 
-**Product code is real and tested.** `CloudMappedCore` carries the §36
-capability intersection, the §65 fourteen-state journal with replay, §230's type
-vocabulary, §64's preflight and the §20 receipt. `CloudMappedRuntime` adds the
-platform capability layer, the migration planner, a SQLite store with WAL and
-§156 corruption handling, and a crash-consistent append-only journal store.
-`CloudMappedTestSupport` provides §231's deterministic MockProvider, all seven
-of §152's hostile providers, and §151's capability-aware conformance suite.
+### What works now
 
-**Phase 1 has begun** under D-009: AWS Signature V4 verified against AWS's own
-published vectors, the S3 request builder, classified error mapping and the
-multipart planner — all testable without a network.
+**S3 is a complete provider** and passes §151's shared conformance suite — 13
+checks demonstrated, 1 correctly refused, 0 failures. Listing with pagination
+and folders, upload in one piece or in numbered parts, streaming download with
+byte ranges, rename by copy-then-delete, delete, folder creation and nesting.
+Awkward names round-trip: combining marks, emoji, right-to-left scripts, `&`,
+`+`, `=`. **It has never talked to a real S3 bucket** — everything runs against
+an in-memory stand-in that speaks the same protocol and is at least as strict as
+the real one.
 
-**225 tests, 0 failures**, green on `macos-15` targeting `arm64-apple-macosx15.0`.
+**The transfer engine survives a laptop lid closing.** Write down what is about
+to be attempted, attempt it, write down what happened — in that order, so a
+crash leaves exactly one loose end saying what to go and ask about. It refuses
+to repeat anything whose outcome it does not know. There are only four honest
+answers to "what happened?", and deleting is not one of them.
 
-**Five cross-model reviews** (§249) have run, raising 91 findings between them.
-Every one was validated against the repository before being acted on (§251).
-They have twice found a decision that was right for a reason that was wrong, and
-once found that a component silently defeated the guarantee it existed to
-provide. Dispositions are in `.openai/REVIEW_LOG.md`.
+**Recovery is real end to end.** A startup sweep reads everything that was
+unfinished, takes each job so nothing else picks it up as well, asks the
+destination what actually happened, and finishes it, readies it for another
+attempt, or hands it to a person — reporting on **every** job it looked at.
+
+**Identities survive the app closing.** Three of §155's seventeen entities are
+built: accounts, files and folders, and a register of transfers. The database
+itself enforces one identity per location, so a rename cannot look like a delete
+plus a fresh upload.
+
+**One owner at a time for each job**, with a claim number that catches a merely
+*slow* process which lost its job while it was busy — the case that a plain
+expiry misses.
+
+**Rules for trying again** that differ by what actually went wrong, with waits
+that double and are spread out, the service's own guidance preferred over our
+guess, and an unknown outcome refused a retry before classification is even
+considered.
+
+### What is not built
+
+The desktop application is a window saying the product is not built yet. No
+Finder integration, no sync, no downloads through the engine, no quarantine as a
+durable state, no circuit breaker, no resume of a part-completed transfer.
+**SFTP is not started** — the dependency decision is being researched now.
+Bunkr is blocked on **OG-5**. Nothing has been signed, notarised or released.
+
+### Cross-model review is earning its keep
+
+**Eight reviews** (§249) have raised 130 findings; every one validated against
+the repository before being acted on (§251). The last three are worth calling
+out:
+
+- **R-006** found fifteen defects in the S3 provider, eight of them ways a user
+  could have lost, duplicated or misidentified a file. Three existed because the
+  pretend S3 used for testing was *politer than the real one*. Standing rule
+  now: a stand-in must be at least as strict as the thing it stands in for.
+- **R-007** *ran* the database schema rather than reading it, and produced a
+  case where one account's file record was moved by an operation carried out on
+  behalf of a different account — with SQLite reporting the database as
+  perfectly healthy afterwards.
+- **R-008** built a working model of the transfer journal's rules in Python and
+  found three ways round a guard written the same afternoon, including a record
+  consisting of nothing but a jump to "finished" that read as a delivered file.
+  Standing rule now: if a rule can be modelled in twenty lines of Python, model
+  it and try to break it.
+
+Dispositions are in `.openai/REVIEW_LOG.md`. Nothing has been rejected as
+incorrect in the last three reviews.
 
 ## Decision log
 
