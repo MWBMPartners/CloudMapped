@@ -159,11 +159,27 @@ public protocol StorageProvider: Sendable {
     /// Lists one page of a container. A `nil` container means the root.
     func listContainer(_ container: RemoteItemID?, pageToken: String?) async throws -> ItemPage
 
-    /// Uploads bytes as a new item.
-    func upload(_ data: Data, name: String, to container: RemoteItemID?) async throws -> RemoteItem
+    /// Uploads a payload as a new item.
+    ///
+    /// Takes a ``PayloadSource`` rather than `Data` so a large object never has
+    /// to fit in memory (§67). `maximumChunkBytes` is the CALLER's bound: the
+    /// transfer engine decides how much memory it will hold, which is what makes
+    /// the guarantee a property of the system rather than a hope about each
+    /// provider's good behaviour.
+    func upload(
+        _ source: any PayloadSource,
+        name: String,
+        to container: RemoteItemID?,
+        maximumChunkBytes: Int
+    ) async throws -> RemoteItem
 
-    /// Downloads an item's bytes.
-    func download(_ item: RemoteItemID) async throws -> Data
+    /// Downloads an item, optionally a byte range (§68).
+    ///
+    /// A provider that does not declare `.ranges` must throw
+    /// ``ProviderError/unsupportedOperation(_:)`` when given a range rather than
+    /// quietly returning the whole object — silently ignoring a range turns a
+    /// resumed transfer into a corrupted one.
+    func download(_ item: RemoteItemID, range: ByteRange?) async throws -> PayloadStream
 
     /// Renames an item in place.
     func rename(_ item: RemoteItemID, to newName: String) async throws -> RemoteItem

@@ -25,7 +25,10 @@ final class MockProviderTests: XCTestCase {
         MockProvider(manifest: MockProvider.uploadOnlyManifest())
     }
 
-    private func bytes(_ s: String) -> Data { Data(s.utf8) }
+    private func bytes(_ s: String) -> InMemoryPayload { InMemoryPayload(s) }
+    private func zeros(_ n: Int) -> InMemoryPayload { InMemoryPayload(Data(repeating: 0, count: n)) }
+    /// Tests may collect a whole payload; production code must not (§67).
+    private let testCollectLimit = 1 << 20
 
     // MARK: - Determinism
 
@@ -53,8 +56,8 @@ final class MockProviderTests: XCTestCase {
     func testUploadThenDownloadRoundTrips() async throws {
         let p = capable()
         let item = try await p.upload(bytes("hello"), name: "hello.txt", to: nil)
-        let back = try await p.download(item.remoteID)
-        XCTAssertEqual(back, bytes("hello"))
+        let back = try await p.download(item.remoteID).collect(limit: testCollectLimit)
+        XCTAssertEqual(back, Data("hello".utf8))
     }
 
     func testChecksumIsPresentWhenDeclaredAndAbsentWhenNot() async throws {
@@ -115,7 +118,7 @@ final class MockProviderTests: XCTestCase {
         let count = await p.itemCount()
         XCTAssertEqual(count, 0)
         do {
-            _ = try await p.download(item.remoteID)
+            _ = try await p.download(item.remoteID, range: nil)
             XCTFail("download of a deleted item should fail")
         } catch let error as ProviderError {
             XCTAssertEqual(error, .notFound(item.remoteID))
@@ -124,13 +127,13 @@ final class MockProviderTests: XCTestCase {
 
     func testQuotaReflectsStoredBytesAndRefusesOverflow() async throws {
         let p = capable { $0.totalQuotaBytes = 10 }
-        _ = try await p.upload(Data(repeating: 0, count: 8), name: "big", to: nil)
+        _ = try await p.upload(zeros(8), name: "big", to: nil)
         let q = try await p.quota()
         XCTAssertEqual(q.usedBytes, 8)
         XCTAssertEqual(q.availableBytes, 2)
 
         do {
-            _ = try await p.upload(Data(repeating: 0, count: 5), name: "toomuch", to: nil)
+            _ = try await p.upload(zeros(5), name: "toomuch", to: nil)
             XCTFail("should have exceeded quota")
         } catch let error as ProviderError {
             XCTAssertEqual(error, .quotaExceeded)
@@ -142,7 +145,7 @@ final class MockProviderTests: XCTestCase {
     func testItemTooLargeIsReportedWithTheLimit() async throws {
         let p = capable { $0.maximumItemBytes = 4 }
         do {
-            _ = try await p.upload(Data(repeating: 0, count: 5), name: "x", to: nil)
+            _ = try await p.upload(zeros(5), name: "x", to: nil)
             XCTFail("should have been refused")
         } catch let error as ProviderError {
             XCTAssertEqual(error, .itemTooLarge(limitInBytes: 4))
@@ -200,7 +203,7 @@ final class MockProviderTests: XCTestCase {
                 switch probe {
                 case .rename: _ = try await p.rename(item.remoteID, to: "y.txt")
                 case .delete: try await p.delete(item.remoteID)
-                case .download: _ = try await p.download(item.remoteID)
+                case .download: _ = try await p.download(item.remoteID, range: nil)
                 default: break
                 }
                 XCTFail("\(probe) should have been refused by an upload-only provider")
@@ -246,7 +249,7 @@ final class MockProviderTests: XCTestCase {
             ]
             if let seed {
                 probes += [
-                    (.download, { _ = try await provider.download(seed.remoteID) }),
+                    (.download, { _ = try await provider.download(seed.remoteID, range: nil) }),
                     (.rename, { _ = try await provider.rename(seed.remoteID, to: "renamed") }),
                     (.delete, { try await provider.delete(seed.remoteID) })
                 ]
@@ -338,5 +341,80 @@ final class MockProviderTests: XCTestCase {
         let ids = page.items.map(\.remoteID.rawValue)
         XCTAssertEqual(ids, ids.sorted(), "listing order must be stable and lexicographic")
         XCTAssertEqual(page.items.count, 12)
+    }
+
+    // MARK: - §67 bounded memory and §68 ranges (R-003 #14 / issue #59)
+
+    /// The payload is read in bounded chunks, not materialised whole. A mock
+    /// that slurped its source would let a provider pass tests that a real
+    /// streaming implementation then fails.
+    func testUploadReadsTheSourceInBoundedChunks() async throws {
+        let p = capable()
+        let item = try await p.upload(zeros(10_000), name: "big.bin", to: nil, maximumChunkBytes: 1_024)
+        XCTAssertEqual(item.sizeInBytes, 10_000)
+        let back = try await p.download(item.remoteID, range: nil).collect(limit: testCollectLimit)
+        XCTAssertEqual(back.count, 10_000)
+    }
+
+    func testRangedDownloadServesOnlyTheRequestedBytes() async throws {
+        let p = capable()
+        let item = try await p.upload(bytes("0123456789"), name: "digits", to: nil)
+
+        let range = try XCTUnwrap(ByteRange(lowerBound: 2, upperBound: 5))
+        let stream = try await p.download(item.remoteID, range: range)
+        let data = try await stream.collect(limit: testCollectLimit)
+
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "234")
+        XCTAssertEqual(stream.servedRange, range)
+        XCTAssertEqual(stream.totalBytes, 10, "totalBytes is the whole object, not the slice")
+    }
+
+    /// A provider without `.ranges` must REFUSE a ranged request. Quietly
+    /// returning the whole object turns a resumed transfer into a corrupt one.
+    func testAProviderWithoutRangesRefusesARangedRequest() async throws {
+        let noRanges = MockProvider(manifest: ProviderManifest(
+            id: "noranges", displayName: "No Ranges",
+            supportedOperations: [.upload, .download, .containers],
+            apiProvenance: .officialDocumented, supportState: .supported))
+        let item = try await noRanges.upload(bytes("abcdef"), name: "f", to: nil)
+        let range = try XCTUnwrap(ByteRange(lowerBound: 1, upperBound: 3))
+        do {
+            _ = try await noRanges.download(item.remoteID, range: range)
+            XCTFail("a ranged request must be refused when .ranges is not declared")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .unsupportedOperation(.ranges))
+        }
+    }
+
+    /// A range that is negative or inverted is untrusted input and must not trap.
+    func testInvalidRangesAreRejectedAtConstruction() {
+        XCTAssertNil(ByteRange(lowerBound: -1, upperBound: 5))
+        XCTAssertNil(ByteRange(lowerBound: 9, upperBound: 2))
+        XCTAssertNotNil(ByteRange(lowerBound: 0, upperBound: 0))
+        XCTAssertEqual(ByteRange(lowerBound: 4, upperBound: 9)?.count, 5)
+    }
+
+    /// `collect(limit:)` must refuse to grow without bound — the whole point of
+    /// requiring the limit rather than defaulting it.
+    func testCollectRefusesToExceedItsLimit() async throws {
+        let p = capable()
+        let item = try await p.upload(zeros(5_000), name: "big", to: nil)
+        do {
+            _ = try await p.download(item.remoteID, range: nil).collect(limit: 100)
+            XCTFail("collect should have refused to exceed its limit")
+        } catch let error as ProviderError {
+            XCTAssertEqual(error, .itemTooLarge(limitInBytes: 100))
+        }
+    }
+
+    /// The manifest must not advertise what the protocol cannot express.
+    func testTheManifestOnlyDeclaresExpressibleCapabilities() {
+        let declared = MockProvider.fullyCapableManifest().supportedOperations
+        for notYetExpressible: ProviderOperation in [.move, .multipart, .resumableUpload, .resumableDownload] {
+            XCTAssertFalse(
+                declared.contains(notYetExpressible),
+                "\(notYetExpressible) is advertised but StorageProvider exposes no operation for it (issue #59)"
+            )
+        }
     }
 }

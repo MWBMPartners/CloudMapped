@@ -87,14 +87,22 @@ public actor MockProvider: StorageProvider {
     // MARK: - Ready-made shapes
 
     /// A capable, well-behaved provider. Roughly S3-shaped.
+    ///
+    /// Deliberately declares ONLY what `StorageProvider` can actually express.
+    /// An earlier version advertised `.move`, `.multipart`, `.resumableUpload`
+    /// and `.resumableDownload`, for which the protocol exposes no operations —
+    /// so no caller could exercise them and the conformance suite could not
+    /// verify them. Cross-review R-003 caught it. A manifest that promises what
+    /// cannot be called is a lie the type system will not catch, so those
+    /// capabilities return only when their operations do (issue #59).
     public static func fullyCapableManifest(id: ProviderIdentifier = "mock") -> ProviderManifest {
         ProviderManifest(
             id: id,
             displayName: "Mock",
             supportedOperations: [
-                .upload, .download, .rename, .move, .delete,
+                .upload, .download, .rename, .delete,
                 .containers, .nestedFolders,
-                .multipart, .resumableUpload, .resumableDownload, .ranges,
+                .ranges,
                 .remoteChecksum, .quota
             ],
             apiProvenance: .officialDocumented,
@@ -240,9 +248,22 @@ public actor MockProvider: StorageProvider {
         guard parent.kind == .container else { throw ProviderError.conflict(id) }
     }
 
-    public func upload(_ data: Data, name: String, to container: RemoteItemID?) async throws -> RemoteItem {
+    public func upload(
+        _ source: any PayloadSource,
+        name: String,
+        to container: RemoteItemID?,
+        maximumChunkBytes: Int = 64 * 1024
+    ) async throws -> RemoteItem {
         try await begin(.upload, mutating: true)
         if name.isEmpty { throw ProviderError.invalidName(name) }
+
+        // Read the source in bounded chunks, exactly as a real provider would.
+        // Reading it whole here would let a mock pass tests that a streaming
+        // provider then fails.
+        var data = Data()
+        for try await chunk in source.chunks(ofAtMost: maximumChunkBytes) {
+            data.append(chunk)
+        }
         if let maximum = configuration.maximumItemBytes, Int64(data.count) > maximum {
             throw ProviderError.itemTooLarge(limitInBytes: maximum)
         }
@@ -273,10 +294,30 @@ public actor MockProvider: StorageProvider {
         return item
     }
 
-    public func download(_ item: RemoteItemID) async throws -> Data {
+    public func download(_ item: RemoteItemID, range: ByteRange? = nil) async throws -> PayloadStream {
         try await begin(.download)
         guard let data = contents[item] else { throw ProviderError.notFound(item) }
-        return data
+
+        var served: ByteRange? = nil
+        var slice = data
+        if let range {
+            // Silently ignoring a range turns a resumed transfer into a
+            // corrupted one, so a provider without `.ranges` must refuse.
+            guard configuration.manifest.supports(.ranges) else {
+                throw ProviderError.unsupportedOperation(.ranges)
+            }
+            let upper = Swift.min(range.upperBound, Int64(data.count))
+            guard range.lowerBound <= upper else { throw ProviderError.invalidPageToken(range.description) }
+            slice = data.subdata(in: Int(range.lowerBound)..<Int(upper))
+            served = ByteRange(lowerBound: range.lowerBound, upperBound: upper)
+        }
+
+        let payload = slice
+        let stream = AsyncThrowingStream<Data, Error> { continuation in
+            continuation.yield(payload)
+            continuation.finish()
+        }
+        return PayloadStream(totalBytes: Int64(data.count), servedRange: served, bytes: stream)
     }
 
     public func rename(_ item: RemoteItemID, to newName: String) async throws -> RemoteItem {
