@@ -20,6 +20,18 @@
 #   an exact version and verified by SHA-256 before it is executed (§104: never
 #   run a binary you have not verified).
 #
+#   THE SAME TRAP BIT US IMMEDIATELY, which is the best possible argument for
+#   the self-test below. The first version of this workflow invoked
+#   `gitleaks detect --source`. That subcommand DOES NOT EXIST in 8.x — it is
+#   `git` and `dir` — and gitleaks exits 0 on the unknown command. The scan was
+#   doing nothing and reporting success. Only the planted-secret step caught it.
+#
+#   The canary is a dummy PEM private key, chosen by testing: gitleaks
+#   ALLOWLISTS the canonical AWS documentation keys (AKIAIOSFODNN7EXAMPLE and
+#   friends), so the obvious canary is silently ignored. A GitHub PAT-shaped
+#   string is likewise not matched. Do not "simplify" the canary without
+#   re-testing that it still trips.
+#
 # HISTORY
 #   Split from governance.yml so a secret-scanning failure is unmistakably a
 #   security event rather than a governance nit.
@@ -85,12 +97,17 @@ jobs:
           set -euo pipefail
           tmp="$(mktemp -d)"
           git -C "$tmp" init -q
-          printf 'aws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n' > "$tmp/leak.txt"
+          # A dummy PEM block: unambiguously secret-shaped, obviously not real,
+          # and verified to trip gitleaks 8.30.1. The AWS example keys are
+          # allowlisted and would silently pass.
+          printf -- '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0000000000000000000000000000000000000000000000000\n-----END RSA PRIVATE KEY-----\n' > "$tmp/planted.pem"
           git -C "$tmp" add -A
           git -C "$tmp" -c user.email=ci@example.com -c user.name=ci commit -q -m "planted"
 
-          if ./gitleaks detect --source "$tmp" --no-banner --exit-code 1 >/dev/null 2>&1; then
+          if ./gitleaks git "$tmp" --no-banner --exit-code 1 >/dev/null 2>&1; then
             echo "::error::gitleaks did NOT detect a planted secret. The scan cannot be trusted."
+            echo "Either the subcommand changed again, or the canary is now allowlisted."
+            echo "Re-test locally before touching either — an unknown subcommand exits 0."
             exit 1
           fi
           echo "OK — the scanner detects a planted secret, so a clean result means something."
@@ -99,7 +116,7 @@ jobs:
       - name: Scan this repository
         run: |
           set -euo pipefail
-          ./gitleaks detect --source . --no-banner --redact --exit-code 1 --report-format sarif --report-path gitleaks.sarif
+          ./gitleaks git . --no-banner --redact --exit-code 1 --report-format sarif --report-path gitleaks.sarif
           echo "OK — no secrets detected."
 
       - name: Upload the report when the scan fails
