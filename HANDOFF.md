@@ -67,6 +67,12 @@ are recorded as known limits (#71, #72) rather than described as fixed.
    outcome deleting a finished temporary file — right, and it means `.part`
    files now accumulate on purpose. They need the same reconciliation the
    transfer engine already does, not a tidier that deletes by age.
+2. **#74 run both providers against a real service over a real network.**
+   Neither ever has. S3 has never touched a real bucket; SFTP has only ever
+   spoken to a server on this machine down a pipe. Until this exists, no claim
+   that either "works" should be made without that qualification.
+3. **#73 keepalive**, so a long transfer over a quiet connection is not dropped
+   — every avoidable drop turns into a reconciliation rather than a retry.
 2. **#59** — multipart, resume and move as callable operations. SFTP resumes by
    byte offset and S3 by part number, so an API shaped around one will fit the
    other badly; design it with both in the room.
@@ -85,11 +91,14 @@ for a wiki's first page (#17).
 
 OG-1 Sparkle feed URL · OG-2 intAppsAPI sequencing · OG-3 tier-3 schema ·
 OG-4 Service deployment model · OG-5 **Bunkr scope + ToS** · OG-6 App Group id ·
-OG-7 **Apple Team ID** · OG-8 SDK licence · OG-9 pricing.
+OG-8 SDK licence · OG-9 pricing.
 
-~~OG-10~~ and ~~OG-11~~ **closed 2026-09-05** — see D-011 (SFTP ships without
-RSA) and D-012 (`swift-nio-ssh` accepted as the first external dependency).
-All are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
+**Closed 2026-09-05:** ~~OG-7~~ (the Apple Team ID is in the repository's secrets
+and CI confirms it by name — see #70; only an app-specific password for
+notarisation is missing), ~~OG-10~~ (D-011, SFTP ships without RSA) and ~~OG-11~~
+(D-012, `swift-nio-ssh` accepted as the first outside dependency).
+
+The rest are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
 
 ## Decisions
 
