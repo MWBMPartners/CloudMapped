@@ -1,8 +1,8 @@
 # 16. SFTP is written natively in Swift, on Apple's swift-nio-ssh
 
-- **Status:** Proposed — **two parts need the owner's decision before any code is written** (OG-10, OG-11)
+- **Status:** **Accepted** — both owner decisions answered on 2026-09-05
 - **Date:** 2026-09-05
-- **Decision ID:** D-011 (pending)
+- **Decision ID:** D-011 (the RSA position) and D-012 (the dependency)
 - **Brief:** §28, §31, §39, §44, §75, §99, §104, §105, §117, §153, §160, §254
 - **Closes:** ADR-0014's open question — "whether SFTP is implemented natively or, as MeedyaConverter does, by shelling out to `scp`"
 
@@ -151,12 +151,12 @@ last.
 - **Nothing has been run against a real SFTP server.** Not once, by anybody in
   this chain.
 
-## Two things the owner must decide first (§202)
+## Two things the owner decided (§202)
 
-This ADR does **not** close them. An ADR never closes a gate on the project's own
-authority.
+Both answered on 2026-09-05. An ADR never closes a gate on the project's own
+authority; these were asked and answered.
 
-**OG-10 — the RSA gap.** Choosing Apple's package means CloudMapped cannot reach
+**OG-10 — the RSA gap. Answered: accept it.** Choosing Apple's package means CloudMapped cannot reach
 an SFTP server that presents an RSA host key, and cannot sign in for a user whose
 only key is RSA. That narrows who the product can serve. It is a promise about
 the product, not an engineering detail, and nothing in this research could size
@@ -164,15 +164,29 @@ the affected population. If the answer is "RSA-only servers must work", this
 decision needs revisiting — and the alternatives that *do* support RSA are
 precisely the ones rejected on security grounds.
 
-**OG-11 — accepting a pre-1.0 dependency at the security-critical layer.** The
+**OG-11 — accepting a pre-1.0 dependency at the security-critical layer. Answered: approved.** The
 licence is clean and no legal question arises. The *maintenance* commitment is
 real: a package that has been at 0.x for seven years, with no public statement
 about long-term support, carrying the encryption for a product that moves users'
 files. §99's order permits a mature maintained dependency; whether "0.x for seven
 years, actively maintained by Apple" satisfies "mature" is a judgement about
-risk appetite, and rule 7 puts that with the owner.
+risk appetite, and rule 7 put that with the owner. The owner accepted it.
 
-Neither blocks the preparatory work below.
+### What the two answers oblige
+
+**From D-011 (accept the RSA gap):** the limitation must be said BEFORE anything
+is entered, on the screen where an SFTP connection is added — not after a failed
+attempt. When a server presents an RSA host key the message must say exactly
+that and say what would fix it; "could not connect" sends somebody to check their
+password. The same applies to a key file: if it is RSA, say so when it is chosen.
+
+**From D-012 (approve the dependency):** pin an exact version and record it in
+`DEPENDENCIES.md` and `THIRD_PARTY_NOTICES.md` (§105). Watch it — a pre-1.0
+package going quiet is the specific risk accepted, and noticing a year late is
+the failure mode. Keep the boundary thin, so that replacing it later moves as
+little of CloudMapped as possible. And never disable the server-identity check:
+its being a required parameter is the main reason this option won, so a
+test double that accepts anything must never exist outside a test target.
 
 ## What is being done anyway, because it does not depend on the answers
 
