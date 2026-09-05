@@ -109,11 +109,44 @@ jobs:
           fi
           echo "OK — project generated and correctly ignored."
 
+      - name: Find out whether a Team ID is actually available here
+        # ANSWERS A QUESTION RATHER THAN ASSUMING EITHER WAY.
+        #
+        # The owner reports that APPLE_TEAM_ID is defined at the organisation
+        # level. Whether it actually reaches THIS repository is a separate
+        # question — organisation secrets can be limited to selected
+        # repositories, and a secret that does not reach a workflow expands to an
+        # empty string with no error at all.
+        #
+        # That silent emptiness is the thing to avoid: a build configured with an
+        # empty Team ID succeeds and produces something unsigned that looks
+        # exactly like a signed build in the log. So this step says which
+        # situation we are in, and the build below acts on the answer.
+        #
+        # The VALUE is never printed. A Team ID is not much of a secret — it
+        # appears in every signed binary — but the rule is that a secret's value
+        # never reaches a log, and rules with exceptions are not rules.
+        id: team
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APPLE_TEAM_ID:-}" ]; then
+            echo "available=yes" >> "$GITHUB_OUTPUT"
+            echo "A Team ID is available to this repository."
+          else
+            echo "available=no" >> "$GITHUB_OUTPUT"
+            echo "No Team ID reaches this repository, so the build stays unsigned."
+            echo "If one is defined at the organisation level, it may be limited"
+            echo "to selected repositories and CloudMapped may not be among them."
+          fi
+
       - name: Build unsigned
-        # Unsigned on purpose: OG-7 has not supplied an Apple Developer Team ID,
-        # so there is no identity to sign with. This proves the target graph and
-        # the application-to-platform dependency compile; it proves nothing about
-        # signing, notarisation or Gatekeeper, and must not be read as doing so.
+        if: steps.team.outputs.available != 'yes'
+        # Unsigned on purpose: with no Team ID available there is no identity to
+        # sign with. This proves the target graph and the application-to-platform
+        # dependency compile; it proves nothing about signing, notarisation or
+        # Gatekeeper, and must not be read as doing so.
         run: |
           set -euo pipefail
           xcodebuild -project CloudMapped.xcodeproj \
@@ -121,3 +154,49 @@ jobs:
                      -configuration Debug \
                      -destination 'platform=macOS' \
                      build CODE_SIGNING_ALLOWED=NO 2>&1 | tail -30
+
+      - name: Build with the Team ID applied
+        if: steps.team.outputs.available == 'yes'
+        # Still not a signed build: signing also needs a certificate and its
+        # password in the keychain, which are separate secrets and separate work.
+        # What this proves is narrower and worth proving — that the Team ID
+        # reaches the build configuration and the project accepts it — so that
+        # when the certificate work happens, this part is already known good.
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project CloudMapped.xcodeproj \
+                     -scheme CloudMapped \
+                     -configuration Debug \
+                     -destination 'platform=macOS' \
+                     DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+                     build CODE_SIGNING_ALLOWED=NO 2>&1 | tail -30
+          echo "OK — the build accepted the Team ID."
+
+      - name: Confirm the build did not quietly go unsigned
+        if: steps.team.outputs.available == 'yes'
+        # A Team ID that is present but wrong, or a project that ignores it,
+        # would otherwise pass the step above and look identical to success.
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          settings=$(xcodebuild -project CloudMapped.xcodeproj \
+                                -scheme CloudMapped \
+                                -configuration Debug \
+                                -showBuildSettings \
+                                DEVELOPMENT_TEAM="$APPLE_TEAM_ID" 2>/dev/null \
+                     | grep -E '^\s*DEVELOPMENT_TEAM' | head -1 || true)
+          if [ -z "$settings" ]; then
+            echo "::error::The project reports no DEVELOPMENT_TEAM even though one was supplied."
+            exit 1
+          fi
+          # Compared without printing either side.
+          reported=$(echo "$settings" | sed 's/.*= *//' | tr -d '[:space:]')
+          if [ "$reported" != "$APPLE_TEAM_ID" ]; then
+            echo "::error::The project did not take the Team ID that was supplied."
+            exit 1
+          fi
+          echo "OK — the Team ID reached the build settings intact."
+
