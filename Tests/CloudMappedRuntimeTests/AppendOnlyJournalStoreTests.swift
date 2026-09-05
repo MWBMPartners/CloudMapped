@@ -183,4 +183,71 @@ final class AppendOnlyJournalStoreTests: XCTestCase {
         XCTAssertTrue(afterSecond.starts(with: afterFirst),
                       "appending rewrote earlier bytes; a crash could then damage a committed record")
     }
+
+    // MARK: - R-005 regressions
+
+    /// R-005 finding 9. A record that decodes as JSON but is not a valid event
+    /// was COERCED: an unknown kind became a transition, an unknown state
+    /// became `.queued`, an unknown process became `.backgroundService`. A
+    /// corrupt record could then pass replay validation as legitimate history —
+    /// corruption turned into invention, which is the destructive guess §156
+    /// forbids.
+    func testAMalformedRecordIsCorruptionNotAnInventedEvent() throws {
+        let json = #"{"sequence":0,"job":"00000000-0000-0000-0000-0000000000AA","recordedAt":0,"process":"WRONG","attempt":0,"kind":"nonsense","from":"queued","to":"validating","reason":"r"}"#
+        let payload = Data(json.utf8)
+        var line = Data("\(payload.count) ".utf8); line.append(payload); line.append(0x0A)
+        try line.write(to: store.url)
+
+        let (entries, torn) = try store.read()
+        XCTAssertTrue(entries.isEmpty, "a malformed record was accepted as an event")
+        XCTAssertTrue(torn, "corruption must be reported")
+    }
+
+    func testAnUnknownEnumValueIsRejectedRatherThanDefaulted() throws {
+        for (field, value) in [("process", "WRONG"), ("kind", "unknown")] {
+            var json = #"{"sequence":0,"job":"00000000-0000-0000-0000-0000000000AA","recordedAt":0,"process":"sessionAgent","attempt":0,"kind":"transition","from":"queued","to":"validating","reason":"r"}"#
+            json = json.replacingOccurrences(of: "\"\(field)\":\"sessionAgent\"", with: "\"\(field)\":\"\(value)\"")
+            json = json.replacingOccurrences(of: "\"\(field)\":\"transition\"", with: "\"\(field)\":\"\(value)\"")
+            let payload = Data(json.utf8)
+            var line = Data("\(payload.count) ".utf8); line.append(payload); line.append(0x0A)
+            try line.write(to: store.url)
+            XCTAssertTrue(try store.read().entries.isEmpty, "\(field)=\(value) was defaulted rather than rejected")
+        }
+    }
+
+    /// R-005 finding 8. A damaged suffix was discarded logically but left on
+    /// disk, so a later append landed BEYOND the damage — written, fsynced, and
+    /// never readable again.
+    func testAppendingAfterATornRecordDoesNotStrandTheNewRecord() throws {
+        try writeHappyPath()
+        var data = try Data(contentsOf: store.url)
+        data = data.prefix(data.count - 12)          // damage the last record
+        try data.write(to: store.url)
+
+        // Append a further record, as a recovering process would.
+        try store.append(entry(4, .transition(from: .transferring, to: .finalising, reason: "resumed")))
+
+        let (entries, _) = try store.read()
+        XCTAssertEqual(entries.map(\.sequence).last, 4,
+                       "the appended record must be readable, not stranded behind the damage")
+    }
+
+    /// R-005 finding 15: the round-trip test omitted several fields, so a
+    /// serialisation bug in any of them would have gone unnoticed.
+    func testEveryFieldIncludingTimestampAndAttemptSurvives() throws {
+        let original = JournalEntry(
+            sequence: 0, job: job, recordedAt: Date(timeIntervalSince1970: 1_234_567),
+            process: .fileProviderExtension, executor: .rclone, attempt: 7,
+            event: .transition(from: .queued, to: .validating, reason: "a reason"))
+        try store.append(original)
+
+        let read = try XCTUnwrap(try store.read().entries.first)
+        XCTAssertEqual(read.sequence, original.sequence)
+        XCTAssertEqual(read.job, original.job)
+        XCTAssertEqual(read.recordedAt.timeIntervalSince1970, original.recordedAt.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(read.process, .fileProviderExtension)
+        XCTAssertEqual(read.executor, .rclone)
+        XCTAssertEqual(read.attempt, 7)
+        XCTAssertEqual(read.event, original.event)
+    }
 }

@@ -36,16 +36,24 @@ public enum S3AddressingStyle: String, Sendable, Hashable, CaseIterable {
 /// Where an S3-compatible service lives and how it behaves.
 public struct S3Endpoint: Sendable, Hashable {
     public let host: String
+    /// Modelled separately from the host. An earlier version accepted
+    /// "minio.internal:9000" as a hostname and assigned it whole to
+    /// `URLComponents.host`, which does not populate `port` and produces an
+    /// authority that cannot be built reliably — found by cross-review R-005.
+    public let port: Int?
     public let region: String
     public let bucket: String
     public let addressing: S3AddressingStyle
     public let usesTLS: Bool
 
     public init(
-        host: String, region: String, bucket: String,
+        host: String, port: Int? = nil, region: String, bucket: String,
         addressing: S3AddressingStyle = .virtualHosted, usesTLS: Bool = true
     ) {
+        precondition(!host.contains(":"),
+                     "pass a port through the `port` parameter, not inside `host`")
         self.host = host
+        self.port = port
         self.region = region
         self.bucket = bucket
         self.addressing = addressing
@@ -60,13 +68,23 @@ public struct S3Endpoint: Sendable, Hashable {
     /// The `Host` header value, which the signature covers — so getting it
     /// wrong produces a 403 rather than a redirect.
     public var hostHeader: String {
-        addressing == .virtualHosted ? "\(bucket).\(host)" : host
+        let name = addressing == .virtualHosted ? "\(bucket).\(host)" : host
+        // A non-default port is part of the Host header, and the signature
+        // covers Host — so omitting it here signs something the server does not
+        // see.
+        guard let port, !(usesTLS && port == 443), !(!usesTLS && port == 80) else { return name }
+        return "\(name):\(port)"
     }
 
-    /// The request path for a key, already in canonical form.
+    /// The request path for a key.
+    ///
+    /// **S3 keys are literal.** A key named `"/a"` is a DIFFERENT object from
+    /// one named `"a"`, and its path is `//a`. An earlier version stripped a
+    /// leading slash, so both addressed `/a` — meaning a PUT could silently
+    /// overwrite the wrong object. Cross-review R-005 caught it, and the test
+    /// that had enforced the defect was replaced.
     public func path(forKey key: String) -> String {
-        let normalisedKey = key.hasPrefix("/") ? String(key.dropFirst()) : key
-        return addressing == .virtualHosted ? "/\(normalisedKey)" : "/\(bucket)/\(normalisedKey)"
+        addressing == .virtualHosted ? "/\(key)" : "/\(bucket)/\(key)"
     }
 }
 
@@ -128,7 +146,15 @@ public struct S3RequestBuilder: Sendable {
             ? AWSSignatureV4.emptyPayloadHash
             : AWSSignatureV4.sha256Hex(payload)
 
-        var headers = extraHeaders
+        // Strip every case variant of a header this builder owns. An earlier
+        // version let `extraHeaders["host"]` survive alongside the generated
+        // "Host", producing two headers for one name; supplying "Authorization"
+        // was worse, because the caller's value was SIGNED and then replaced,
+        // so the returned request differed from what was signed. R-005.
+        let reserved: Set<String> = [
+            "host", "authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token",
+        ]
+        var headers = extraHeaders.filter { !reserved.contains($0.key.lowercased()) }
         headers["Host"] = endpoint.hostHeader
         headers["x-amz-date"] = timestamp
         // S3 requires the payload hash header on every signed request; omitting
@@ -147,7 +173,9 @@ public struct S3RequestBuilder: Sendable {
 
         var components = URLComponents()
         components.scheme = endpoint.usesTLS ? "https" : "http"
-        components.host = endpoint.hostHeader
+        components.host = endpoint.addressing == .virtualHosted
+            ? "\(endpoint.bucket).\(endpoint.host)" : endpoint.host
+        components.port = endpoint.port
         components.percentEncodedPath = AWSSignatureV4.canonicalURI(path: path)
         if !query.isEmpty {
             components.percentEncodedQuery = AWSSignatureV4.canonicalQuery(query)

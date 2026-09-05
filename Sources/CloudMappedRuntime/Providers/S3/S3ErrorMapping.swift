@@ -47,7 +47,27 @@ public enum S3ErrorMapping {
         operation: ProviderOperation? = nil,
         item: RemoteItemID? = nil
     ) -> ProviderError? {
-        if (200..<300).contains(status) { return nil }
+        // An embedded error code is checked BEFORE the success shortcut.
+        // CompleteMultipartUpload explicitly may return HTTP 200 with an error
+        // body, and treating that as success reports an upload as finished when
+        // it failed — the worst possible lie for a transfer engine to tell.
+        // Cross-review R-005.
+        if (200..<300).contains(status) {
+            guard let errorCode, !errorCode.isEmpty else { return nil }
+            // The status says nothing useful here, so classify from the code and
+            // treat anything unrecognised as ambiguous rather than transient:
+            // the operation may well have taken effect.
+            switch errorCode {
+            case "SlowDown":
+                return .rateLimited(retryAfter: retryAfter.map { .seconds($0) })
+            case "InternalError", "ServiceUnavailable":
+                return .indeterminate(
+                    detail: "HTTP 200 carried \(errorCode); the operation may have taken effect")
+            default:
+                return .indeterminate(
+                    detail: "HTTP 200 carried error code \(errorCode)")
+            }
+        }
 
         // S3's own code is more specific than the status, so it wins where it
         // says something the status cannot.

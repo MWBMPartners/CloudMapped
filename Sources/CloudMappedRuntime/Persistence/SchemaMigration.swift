@@ -96,10 +96,19 @@ public struct MigrationPlanner: Sendable {
         for m in migrations where !seen.insert(m.id).inserted {
             problems.append(.duplicateMigration(version: m.id))
         }
-        for expected in 1...max(1, targetVersion) where targetVersion > 0 {
-            if !migrations.contains(where: { $0.id == expected }) {
-                problems.append(.missingMigration(version: expected))
-            }
+        // Version 0 means "no migrations applied", so it cannot BE a migration.
+        // A ledger containing id 0 previously validated clean and then silently
+        // omitted that step when planning from a fresh database (R-005).
+        for m in migrations where m.id < 1 {
+            problems.append(.impossibleVersion(m.id))
+        }
+        // Contiguity by walking the sorted ledger rather than enumerating up to
+        // the largest id, which mishandles negative entries.
+        if let first = migrations.first, first.id > 1 {
+            problems.append(.missingMigration(version: 1))
+        }
+        for (a, b) in zip(migrations, migrations.dropFirst()) where b.id > a.id + 1 {
+            problems.append(.missingMigration(version: a.id + 1))
         }
         return problems
     }

@@ -50,6 +50,7 @@ public enum S3PlanFailure: Error, Sendable, Hashable, CustomStringConvertible {
     case tooLargeForS3(size: Int64, limit: Int64)
     case wouldExceedPartLimit(parts: Int, limit: Int)
     case partSizeBelowMinimum(requested: Int64, minimum: Int64)
+    case partSizeAboveMaximum(requested: Int64, maximum: Int64)
 
     public var description: String {
         switch self {
@@ -60,6 +61,8 @@ public enum S3PlanFailure: Error, Sendable, Hashable, CustomStringConvertible {
             "would need \(parts) parts but S3 permits at most \(limit); use a larger part size"
         case let .partSizeBelowMinimum(requested, minimum):
             "a part size of \(requested) is below S3's \(minimum)-byte minimum"
+        case let .partSizeAboveMaximum(requested, maximum):
+            "a part size of \(requested) exceeds S3's \(maximum)-byte per-part maximum"
         }
     }
 }
@@ -71,10 +74,17 @@ public struct S3MultipartPlanner: Sendable {
     public static let minimumPartBytes: Int64 = 5 * 1024 * 1024
     /// S3's maximum number of parts.
     public static let maximumParts = 10_000
-    /// S3's maximum object size.
-    public static let maximumObjectBytes: Int64 = 5 * 1024 * 1024 * 1024 * 1024   // 5 TiB
+    /// S3's maximum size for ANY single part, and for a single PUT.
+    public static let maximumPartBytes: Int64 = 5 * 1024 * 1024 * 1024             // 5 GiB
     /// S3's maximum for a single PUT.
-    public static let maximumSinglePutBytes: Int64 = 5 * 1024 * 1024 * 1024        // 5 GiB
+    public static var maximumSinglePutBytes: Int64 { maximumPartBytes }
+    /// The largest object this planner can produce: 10,000 parts of 5 GiB.
+    ///
+    /// DERIVED rather than hard-coded. An earlier version asserted a flat 5 TiB
+    /// and called it "AWS's maximum", which is both wrong — AWS documents a
+    /// considerably larger figure — and the kind of stale constant that quietly
+    /// rejects valid work. Cross-review R-005.
+    public static var maximumObjectBytes: Int64 { Int64(maximumParts) * maximumPartBytes }
 
     /// Above this, multipart is used. Matches MeedyaConverter's shipping
     /// threshold so §28's parity tests compare like with like.
@@ -100,6 +110,10 @@ public struct S3MultipartPlanner: Sendable {
             return .failure(.partSizeBelowMinimum(
                 requested: partSizeBytes, minimum: Self.minimumPartBytes))
         }
+        guard partSizeBytes <= Self.maximumPartBytes else {
+            return .failure(.partSizeAboveMaximum(
+                requested: partSizeBytes, maximum: Self.maximumPartBytes))
+        }
 
         // Small enough for a single PUT, and under S3's own PUT ceiling.
         if size < multipartThresholdBytes && size <= Self.maximumSinglePutBytes {
@@ -110,13 +124,23 @@ public struct S3MultipartPlanner: Sendable {
         // 10,000-part limit binds long before its object-size limit does, and a
         // planner that ignored it would fail at part 10,001 — after nearly the
         // whole object had been uploaded.
+        // Ceiling division WITHOUT `size + partSize - 1`, which overflowed and
+        // trapped on a large configured part size — the planner crashing on its
+        // own public input (R-005).
+        func partCount(for total: Int64, partSize: Int64) -> Int64 {
+            total / partSize + (total % partSize == 0 ? 0 : 1)
+        }
+
         var effectivePartSize = partSizeBytes
-        while (size + effectivePartSize - 1) / effectivePartSize > Int64(Self.maximumParts) {
-            effectivePartSize *= 2
-            if effectivePartSize > Self.maximumObjectBytes {
-                let needed = Int((size + partSizeBytes - 1) / partSizeBytes)
+        while partCount(for: size, partSize: effectivePartSize) > Int64(Self.maximumParts) {
+            // Growth is capped at S3's per-part maximum. Doubling past it
+            // produced parts S3 refuses — an earlier version could emit 6 GiB
+            // parts, which fail at the provider after the bytes have been sent.
+            guard effectivePartSize < Self.maximumPartBytes else {
+                let needed = Int(partCount(for: size, partSize: Self.maximumPartBytes))
                 return .failure(.wouldExceedPartLimit(parts: needed, limit: Self.maximumParts))
             }
+            effectivePartSize = Swift.min(effectivePartSize * 2, Self.maximumPartBytes)
         }
 
         var parts: [S3Part] = []

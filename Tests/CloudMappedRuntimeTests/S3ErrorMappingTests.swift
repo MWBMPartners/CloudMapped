@@ -125,4 +125,47 @@ final class S3ErrorMappingTests: XCTestCase {
             _ = error.requiresReconciliation
         }
     }
+
+    // MARK: - R-005 regressions
+
+    /// R-005 finding 13, and the most dangerous of them. CompleteMultipartUpload
+    /// explicitly may return HTTP 200 with an ERROR body. Treating that as
+    /// success reports an upload as finished when it failed — the worst lie a
+    /// transfer engine can tell.
+    func testAnEmbeddedErrorInAnHTTP200IsNotSuccess() {
+        let error = S3ErrorMapping.error(status: 200, errorCode: "InternalError")
+        XCTAssertNotNil(error, "HTTP 200 with an error body must not be success")
+        XCTAssertTrue(error!.requiresReconciliation,
+                      "the operation may have taken effect; it must be reconciled, not retried")
+        XCTAssertFalse(error!.isRetryable)
+
+        // A clean 200 is still success.
+        XCTAssertNil(S3ErrorMapping.error(status: 200))
+        XCTAssertNil(S3ErrorMapping.error(status: 200, errorCode: ""))
+    }
+
+    func testSlowDownInsideAnHTTP200IsStillRateLimiting() {
+        let error = S3ErrorMapping.error(status: 200, errorCode: "SlowDown", retryAfter: 4)
+        XCTAssertEqual(error?.retryAfter, .seconds(4))
+        XCTAssertTrue(error!.isRetryable)
+    }
+
+    /// R-005 finding 15: the earlier version of this only evaluated three
+    /// Boolean properties, so any wrong classification passed. This asserts the
+    /// expected classification per status.
+    func testClassificationsMatchAnExpectedTable() {
+        let expected: [(Int, Bool, Bool)] = [
+            // status, isRetryable, requiresUserAction
+            (401, false, true), (403, false, true), (404, false, false),
+            (409, false, true), (413, false, true), (429, true, false),
+            (500, true, false), (503, true, false), (504, true, false),
+        ]
+        for (status, retryable, userAction) in expected {
+            guard let error = S3ErrorMapping.error(status: status) else {
+                return XCTFail("HTTP \(status) produced no error")
+            }
+            XCTAssertEqual(error.isRetryable, retryable, "HTTP \(status) retryable")
+            XCTAssertEqual(error.requiresUserAction, userAction, "HTTP \(status) user action")
+        }
+    }
 }

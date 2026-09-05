@@ -299,6 +299,65 @@ creation never starts a delay.
 
 ---
 
+## R-005 — The S3 provider and runtime persistence
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI 0.153.2, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | SigV4, S3 request builder, S3 error mapping, multipart planner, SQLite store, migration planner, append-only journal store, and their tests |
+| **Findings** | 15 raised, 15 accepted (10 HIGH) |
+
+**Seven confirmed by probe before being fixed — one crashed the test process.**
+Three could have caused data loss in production.
+
+### The three that could destroy data
+
+| # | Defect | Probe |
+|---|---|---|
+| 3 | **Two different S3 keys addressed the same object.** `path(forKey:)` stripped a leading slash, so the literal key `"/a"` and the key `"a"` both resolved to `/a`. S3 keys are literal — a PUT could silently overwrite the wrong object. **A test enforced the defect.** | `"a" → /a`, `"/a" → /a` |
+| 5 | **A failed integrity check read as clean.** Every `sqlite3_step` result other than `ROW` was treated as "done", so `SQLITE_BUSY`, a runtime error and outright corruption all became an empty result — and `integrityProblems()` accepts empty as healthy. A failed schema-version read likewise became version 0 | a stepping error returned `nil` |
+| 13 | **HTTP 200 carrying an error body was reported as success.** `CompleteMultipartUpload` explicitly may do this, so an upload that failed would be recorded as committed — the worst lie a transfer engine can tell | `200 + InternalError → nil` |
+
+### Also confirmed and fixed
+
+| # | Defect | Probe / fix |
+|---|---|---|
+| 10 | Ceiling division `size + partSize - 1` **trapped** on a large configured part size — the planner crashing on its own public input | crash; now division without overflow, and the part size is bounds-checked |
+| 11 | A 6 GiB part size produced 6 GiB parts, which S3 refuses **after the bytes are sent** | `largest part = 6 GiB`; growth now capped at S3's 5 GiB per-part maximum |
+| 1 | Header names differing only in case produced `SignedHeaders=x-test;x-test` — a signature S3 rejects with an unexplained 403 | `signed = x-test;x-test`; now combined case-insensitively with values comma-joined and deterministically ordered |
+| 9 | A malformed journal record was **coerced into a valid event**: unknown `kind` became a transition, unknown state became `.queued`, unknown process became `.backgroundService`. Corruption became invented history that passed replay validation | unknown kind became `transition(queued → validating)`; conversion now throws |
+| 2 | Caller-supplied reserved headers survived alongside generated ones; supplying `Authorization` was worse — the caller's value was **signed** and then replaced, so the request differed from what was signed | builder-owned headers are now stripped in every case variant |
+| 4 | `"minio.internal:9000"` was assigned whole to `URLComponents.host`, which does not populate `port` | host and port modelled separately; the port is part of the signed `Host` |
+| 8 | A damaged suffix was discarded logically but left on disk, so a later append landed **beyond** the damage — written, fsynced, and never readable again | appends now truncate to the last validated boundary first |
+| 6 | `@unchecked Sendable` gave no transaction isolation: caller B's insert could execute inside caller A's transaction and vanish on rollback. SQLite's serialized mode protects each C call, not a Swift closure | a recursive lock now serialises whole operations |
+| 7 | Concurrent appends could seek to the same offset and overwrite each other | serialised |
+| 12 | A hard-coded 5 TiB was labelled "AWS's maximum" — both wrong and stale | derived from 10,000 × 5 GiB |
+| 14 | A ledger containing migration id 0 validated clean and then silently omitted that step | ids below 1 rejected; contiguity walked rather than enumerated |
+| 15 | Six tests asserted less than their names claimed | strengthened — see below |
+
+### Test-quality findings, all accepted
+
+The scoping test for the signing key **changed the string-to-sign as well as
+the key**, so it could have passed even if derivation ignored its inputs; it now
+compares derived key bytes. Corruption tests compared only file *length*, which
+same-length damage would pass; they compare bytes. The error-mapping test merely
+evaluated three Booleans, so any wrong classification passed; it now asserts a
+table. The WAL test never checked `synchronous` despite naming it. The journal
+round-trip omitted timestamp, attempt and transition fields.
+
+### Confirmed clean
+
+Codex verified independently and found correct: SigV4's UTF-8 percent encoding,
+uppercase escapes, empty path, trailing slash and consecutive slashes; query
+sorting and empty values; the signing-key chain; that assigning the once-encoded
+canonical URI to `percentEncodedPath` is right for raw S3 keys, including
+`%2F` → `%252F`; SQLite statement finalisation on every path; that a failed
+`BEGIN` cannot roll back an outer transaction; and that the journal parser
+cannot loop forever on any input.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies

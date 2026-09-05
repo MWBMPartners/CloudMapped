@@ -107,14 +107,27 @@ public struct AWSSignatureV4: Sendable {
     public static func canonicalHeaders(
         _ headers: [String: String]
     ) -> (canonical: String, signed: String) {
-        let normalised = headers.map { name, value -> (String, String) in
+        // Names that differ ONLY in case are the same header. `["X-Test": "a",
+        // "x-test": "b"]` are two distinct dictionary keys but one HTTP header,
+        // and an earlier version emitted two `x-test:` lines and
+        // `SignedHeaders=x-test;x-test` — a signature S3 rejects, with a 403
+        // that says nothing about why. AWS requires one canonical name with its
+        // values comma-joined. Found by cross-review R-005.
+        var combined: [String: [String]] = [:]
+        for (name, value) in headers {
             let key = name.lowercased()
             let collapsed = value
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .split(whereSeparator: { $0 == " " || $0 == "\t" })
                 .joined(separator: " ")
-            return (key, collapsed)
-        }.sorted { $0.0 < $1.0 }
+            combined[key, default: []].append(collapsed)
+        }
+
+        // Values are sorted so the result cannot depend on dictionary iteration
+        // order — a signature that varies run to run is unusable.
+        let normalised = combined
+            .map { ($0.key, $0.value.sorted().joined(separator: ",")) }
+            .sorted { $0.0 < $1.0 }
 
         let canonical = normalised.map { "\($0.0):\($0.1)\n" }.joined()
         let signed = normalised.map(\.0).joined(separator: ";")

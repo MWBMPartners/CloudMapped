@@ -63,6 +63,14 @@ public struct AppendOnlyJournalStore: Sendable {
     /// the intent record is still sitting in a buffer when the power fails —
     /// recovery would then find a job that had touched the provider with no
     /// record saying so, which is the one state the design must never produce.
+    /// Serialises appends within this process.
+    ///
+    /// Two writers could otherwise seek to the same offset and overwrite each
+    /// other's records, and the exists-then-create sequence raced (R-005).
+    /// §65 rule 4's lease is what prevents two PROCESSES executing one job;
+    /// this covers concurrency inside one.
+    private static let appendLock = NSLock()
+
     public func append(_ entry: JournalEntry) throws {
         let payload = try JSONEncoder().encode(CodableEntry(entry))
         guard payload.count <= Self.maximumRecordBytes else {
@@ -73,15 +81,47 @@ public struct AppendOnlyJournalStore: Sendable {
         line.append(payload)
         line.append(0x0A)   // newline
 
+        Self.appendLock.lock()
+        defer { Self.appendLock.unlock() }
+
+        // A damaged suffix is discarded LOGICALLY by `read()` but remains on
+        // disk. Appending after it would place the new record beyond damage
+        // that stops every future read — so the new record would be written,
+        // fsynced, and never seen again. Truncate to the last validated
+        // boundary first. Cross-review R-005.
+        let validBytes = try validPrefixLength()
         if !FileManager.default.fileExists(atPath: url.path) {
             FileManager.default.createFile(atPath: url.path, contents: nil)
         }
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
+        try handle.truncate(atOffset: UInt64(validBytes))
         try handle.seekToEnd()
         try handle.write(contentsOf: line)
         // Durability, not merely ordering.
         try handle.synchronize()
+    }
+
+    /// The byte length of the longest prefix consisting only of complete,
+    /// well-formed records.
+    public func validPrefixLength() throws -> Int {
+        guard FileManager.default.fileExists(atPath: url.path) else { return 0 }
+        let data = try Data(contentsOf: url)
+        var offset = data.startIndex
+        var lastGood = 0
+        while offset < data.endIndex {
+            guard let space = data[offset...].firstIndex(of: 0x20),
+                  let length = Int(String(decoding: data[offset..<space], as: UTF8.self)),
+                  length >= 0, length <= Self.maximumRecordBytes else { break }
+            let start = data.index(after: space)
+            guard let end = data.index(start, offsetBy: length, limitedBy: data.endIndex),
+                  end < data.endIndex, data[end] == 0x0A,
+                  let decoded = try? JSONDecoder().decode(CodableEntry.self, from: data[start..<end]),
+                  (try? decoded.makeEntry()) != nil else { break }
+            offset = data.index(after: end)
+            lastGood = offset - data.startIndex
+        }
+        return lastGood
     }
 
     // MARK: - Reading
@@ -122,8 +162,11 @@ public struct AppendOnlyJournalStore: Sendable {
             }
             do {
                 let decoded = try JSONDecoder().decode(CodableEntry.self, from: data[start..<end])
-                entries.append(decoded.entry)
+                entries.append(try decoded.makeEntry())
             } catch {
+                // A record that decodes as JSON but is not a valid event is
+                // corruption, not a torn write — but both mean the same thing
+                // to a caller: stop here and treat the rest as untrustworthy.
                 torn = true
                 break
             }
@@ -190,23 +233,54 @@ private struct CodableEntry: Codable {
         }
     }
 
-    var entry: JournalEntry {
+    struct Malformed: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// Converts to the domain type, THROWING on anything unrecognised.
+    ///
+    /// An earlier version coerced instead: an unknown `kind` became a
+    /// transition, an unrecognised state became `.queued`, and an unknown
+    /// process became `.backgroundService`. A corrupt record could therefore
+    /// pass replay validation as a perfectly legitimate transition — corruption
+    /// turned into invented history, which is precisely the destructive guess
+    /// §156 forbids. Cross-review R-005.
+    func makeEntry() throws -> JournalEntry {
+        guard let identity = ProcessIdentity(rawValue: process) else {
+            throw Malformed(description: "unknown process identity '\(process)'")
+        }
+        if let executor, TransferExecutorKind(rawValue: executor) == nil {
+            throw Malformed(description: "unknown executor '\(executor)'")
+        }
+
         let event: JournalEvent
         switch kind {
         case "intent":
-            event = .intent(id: operationID ?? "", operation: operation ?? "")
+            guard let operationID, !operationID.isEmpty, let operation, !operation.isEmpty else {
+                throw Malformed(description: "an intent record is missing its id or operation")
+            }
+            event = .intent(id: operationID, operation: operation)
         case "outcome":
-            event = .outcome(id: operationID ?? "",
-                             result: OperationResult(rawValue: result ?? "") ?? .indeterminate,
-                             detail: detail)
+            guard let operationID, !operationID.isEmpty else {
+                throw Malformed(description: "an outcome record is missing its id")
+            }
+            guard let raw = result, let parsed = OperationResult(rawValue: raw) else {
+                throw Malformed(description: "unknown outcome result '\(result ?? "nil")'")
+            }
+            event = .outcome(id: operationID, result: parsed, detail: detail)
+        case "transition":
+            guard let rawFrom = from, let parsedFrom = TransferState(rawValue: rawFrom),
+                  let rawTo = to, let parsedTo = TransferState(rawValue: rawTo) else {
+                throw Malformed(description: "unknown transition states '\(from ?? "nil")' -> '\(to ?? "nil")'")
+            }
+            event = .transition(from: parsedFrom, to: parsedTo, reason: reason ?? "")
         default:
-            event = .transition(from: TransferState(rawValue: from ?? "") ?? .queued,
-                                to: TransferState(rawValue: to ?? "") ?? .queued,
-                                reason: reason ?? "")
+            throw Malformed(description: "unknown record kind '\(kind)'")
         }
+
         return JournalEntry(
             sequence: sequence, job: job, recordedAt: recordedAt,
-            process: ProcessIdentity(rawValue: process) ?? .backgroundService,
+            process: identity,
             executor: executor.flatMap(TransferExecutorKind.init(rawValue:)),
             attempt: attempt, event: event)
     }

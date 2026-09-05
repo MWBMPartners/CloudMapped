@@ -132,4 +132,43 @@ final class S3MultipartPlannerTests: XCTestCase {
         XCTAssertEqual(first.lowerBound, 0)
         XCTAssertEqual(first.count, parts[0].size)
     }
+
+    // MARK: - R-005 regressions
+
+    /// R-005 finding 10. `size + partSize - 1` overflowed and TRAPPED — the
+    /// planner crashing on its own public input.
+    func testAnAbsurdPartSizeIsRefusedRatherThanTrapping() {
+        let planner = S3MultipartPlanner(multipartThresholdBytes: 1, partSizeBytes: Int64.max)
+        guard case let .failure(reason) = planner.plan(size: 100 * 1024 * 1024) else {
+            return XCTFail("should have been refused")
+        }
+        XCTAssertEqual(reason, .partSizeAboveMaximum(
+            requested: Int64.max, maximum: S3MultipartPlanner.maximumPartBytes))
+    }
+
+    /// R-005 finding 11. A 6 GiB configured part produced 6 GiB parts, which S3
+    /// refuses — after the bytes have been sent.
+    func testNoPartMayExceedS3sFiveGibibyteMaximum() throws {
+        let over = S3MultipartPlanner(multipartThresholdBytes: 1, partSizeBytes: 6 * GiB)
+        guard case .failure = over.plan(size: 12 * GiB) else {
+            return XCTFail("a part size above S3's maximum must be refused")
+        }
+
+        // And adaptive growth must not push past it either.
+        let huge = S3MultipartPlanner.maximumObjectBytes
+        let parts = try plan(huge)
+        for part in parts.parts {
+            XCTAssertLessThanOrEqual(part.size, S3MultipartPlanner.maximumPartBytes,
+                                     "growth produced a part S3 will refuse")
+        }
+    }
+
+    /// R-005 finding 12. The object ceiling is DERIVED from 10,000 x 5 GiB
+    /// rather than asserted as a stale constant.
+    func testTheObjectCeilingIsDerivedFromTheRealLimits() {
+        XCTAssertEqual(S3MultipartPlanner.maximumObjectBytes,
+                       Int64(S3MultipartPlanner.maximumParts) * S3MultipartPlanner.maximumPartBytes)
+        XCTAssertGreaterThan(S3MultipartPlanner.maximumObjectBytes, 5 * 1024 * GiB,
+                             "the old hard-coded 5 TiB rejected objects AWS accepts")
+    }
 }

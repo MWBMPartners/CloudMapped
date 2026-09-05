@@ -43,8 +43,30 @@ final class SQLiteStoreTests: XCTestCase {
     /// operation deadlock each other.
     func testWriteAheadLoggingAndFullSynchronousAreEnabled() throws {
         let store = try SQLiteStore(url: dbURL)
-        try store.execute("CREATE TABLE t (x INTEGER);")   // forces the WAL files to appear
+        try store.execute("CREATE TABLE t (x INTEGER);")
         XCTAssertTrue(FileManager.default.fileExists(atPath: dbURL.path + "-wal"))
+        // R-005 finding 15: the earlier version never checked synchronous mode,
+        // despite naming it.
+        XCTAssertEqual(try store.scalarValue("PRAGMA journal_mode;")?.lowercased(), "wal")
+        XCTAssertEqual(try store.scalarValue("PRAGMA synchronous;"), "2", "2 is FULL")
+    }
+
+    /// R-005 finding 5. Every `sqlite3_step` result other than ROW and DONE is
+    /// an ERROR. An earlier version treated them all as "no rows", so a failing
+    /// integrity check looked CLEAN and a failed version read looked like
+    /// version zero — the two most dangerous possible misreadings.
+    func testAStatementErrorThrowsRatherThanLookingLikeNoRows() throws {
+        let store = try SQLiteStore(url: dbURL)
+        try store.execute("CREATE TABLE t (x INTEGER);")
+        XCTAssertThrowsError(try store.scalarValue("SELECT x FROM t WHERE 1 = (SELECT 1 FROM missing);"))
+    }
+
+    /// An empty integrity result is the ABSENCE of evidence, not evidence of
+    /// health. It must not read as clean.
+    func testIntegrityRequiresAnAffirmativeOK() throws {
+        let store = try SQLiteStore(url: dbURL)
+        XCTAssertTrue(try store.integrityProblems().isEmpty)
+        XCTAssertEqual(try store.scalarValue("PRAGMA integrity_check;"), "ok")
     }
 
     // MARK: - Migration
@@ -147,8 +169,9 @@ final class SQLiteStoreTests: XCTestCase {
             XCTAssertTrue("\(error)".contains("rebuild from the providers"), "\(error)")
             XCTAssertTrue("\(error)".contains("has NOT been modified"), "\(error)")
         }
-        XCTAssertEqual(try Data(contentsOf: dbURL).count, sizeBefore,
-                       "a corrupt database must be left untouched for quarantine")
+        XCTAssertEqual(try Data(contentsOf: dbURL), bytes,
+                       "a corrupt database must be left BYTE-IDENTICAL for quarantine")
+        _ = sizeBefore
     }
 
     func testACorruptDatabaseIsReportedAndNotModified() throws {
@@ -174,8 +197,9 @@ final class SQLiteStoreTests: XCTestCase {
         XCTAssertThrowsError(try SQLiteStore(url: dbURL)) { error in
             XCTAssertTrue("\(error)".contains("integrity check"), "\(error)")
         }
-        XCTAssertEqual(try Data(contentsOf: dbURL).count, corruptedSize,
-                       "the corrupt database must be left untouched for quarantine")
+        XCTAssertEqual(try Data(contentsOf: dbURL), bytes,
+                       "the corrupt database must be left BYTE-IDENTICAL for quarantine")
+        _ = corruptedSize
     }
 
     // MARK: - Transactions

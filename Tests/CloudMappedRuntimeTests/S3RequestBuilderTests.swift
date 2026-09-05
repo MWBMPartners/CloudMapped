@@ -50,15 +50,63 @@ final class S3RequestBuilderTests: XCTestCase {
 
     /// Required by MinIO and by any bucket whose name is not DNS-safe.
     func testPathAddressingPutsTheBucketInThePath() {
-        let e = S3Endpoint(host: "minio.internal:9000", region: "us-east-1",
+        let e = S3Endpoint(host: "minio.internal", port: 9000, region: "us-east-1",
                            bucket: "my_bucket", addressing: .path, usesTLS: false)
         XCTAssertEqual(e.hostHeader, "minio.internal:9000")
         XCTAssertEqual(e.path(forKey: "a/b.txt"), "/my_bucket/a/b.txt")
     }
 
-    func testALeadingSlashOnTheKeyIsNotDoubled() {
+    /// R-005 finding 3. S3 keys are LITERAL: a key named "/a" is a different
+    /// object from one named "a". An earlier version stripped the leading
+    /// slash so both addressed `/a`, meaning a PUT could silently overwrite the
+    /// wrong object — and the test here enforced that defect.
+    func testKeysAreLiteralSoALeadingSlashIsPreserved() {
         let e = S3Endpoint.aws(region: "eu-west-2", bucket: "b")
-        XCTAssertEqual(e.path(forKey: "/already-absolute.txt"), "/already-absolute.txt")
+        XCTAssertEqual(e.path(forKey: "a.txt"), "/a.txt")
+        XCTAssertEqual(e.path(forKey: "/a.txt"), "//a.txt")
+        XCTAssertNotEqual(e.path(forKey: "a.txt"), e.path(forKey: "/a.txt"),
+                          "two distinct S3 keys must not address the same object")
+    }
+
+    /// R-005 finding 2. A caller-supplied header must never collide with one
+    /// the builder owns. Supplying "Authorization" was worst: the caller's
+    /// value was SIGNED and then replaced, so the returned request differed
+    /// from what was signed.
+    func testCallerSuppliedReservedHeadersCannotCorruptTheRequest() {
+        let builder = S3RequestBuilder(endpoint: .aws(region: "us-east-1", bucket: "b"))
+        let request = builder.build(
+            method: "GET", key: "k",
+            extraHeaders: ["host": "evil.example.com",
+                           "Authorization": "AWS4-HMAC-SHA256 forged",
+                           "X-Amz-Date": "19990101T000000Z"],
+            credentials: credentials, at: vectorDate)
+
+        XCTAssertEqual(request.headers["Host"], "b.s3.us-east-1.amazonaws.com")
+        XCTAssertNil(request.headers["host"], "a duplicate case variant survived")
+        XCTAssertNil(request.headers["X-Amz-Date"], "a duplicate case variant survived")
+        XCTAssertEqual(request.headers["x-amz-date"], "20130524T000000Z")
+        XCTAssertFalse(request.headers["Authorization"]!.contains("forged"))
+        XCTAssertTrue(request.signedHeadersArePresent)
+    }
+
+    /// R-005 finding 4. A port belongs in `URLComponents.port`, not glued to
+    /// the hostname — and it is part of the Host header the signature covers.
+    func testAPortIsModelledSeparatelyAndAppearsInTheSignedHost() {
+        let e = S3Endpoint(host: "minio.internal", port: 9000, region: "us-east-1",
+                           bucket: "my_bucket", addressing: .path, usesTLS: false)
+        XCTAssertEqual(e.hostHeader, "minio.internal:9000")
+
+        let request = S3RequestBuilder(endpoint: e).build(
+            method: "GET", key: "k", credentials: credentials, at: vectorDate)
+        XCTAssertEqual(request.url.absoluteString, "http://minio.internal:9000/my_bucket/k")
+        XCTAssertEqual(request.headers["Host"], "minio.internal:9000")
+        XCTAssertTrue(request.signedHeadersArePresent)
+    }
+
+    /// A default port is omitted, because the server does not see it in Host.
+    func testADefaultPortIsNotAddedToTheHostHeader() {
+        let https = S3Endpoint(host: "s3.example.com", port: 443, region: "r", bucket: "b")
+        XCTAssertEqual(https.hostHeader, "b.s3.example.com")
     }
 
     // MARK: - Built requests

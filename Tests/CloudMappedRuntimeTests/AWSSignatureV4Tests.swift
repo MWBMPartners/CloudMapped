@@ -190,4 +190,37 @@ final class AWSSignatureV4Tests: XCTestCase {
     func testTheEmptyPayloadHashIsCorrect() {
         XCTAssertEqual(AWSSignatureV4.sha256Hex(Data()), AWSSignatureV4.emptyPayloadHash)
     }
+
+    /// R-005 finding 1. Names differing only in case are ONE header. An earlier
+    /// version emitted two `x-test:` lines and `SignedHeaders=x-test;x-test`,
+    /// a signature S3 rejects with a 403 that explains nothing.
+    func testHeaderNamesDifferingOnlyInCaseAreCombined() {
+        let (canonical, signed) = AWSSignatureV4.canonicalHeaders(["X-Test": "a", "x-test": "b"])
+        XCTAssertEqual(signed, "x-test", "the header was listed twice")
+        XCTAssertEqual(canonical, "x-test:a,b\n", "values must be comma-joined")
+    }
+
+    /// The result must not depend on dictionary iteration order — a signature
+    /// that varies run to run is unusable.
+    func testCombinedHeaderValuesAreDeterministic() {
+        var results = Set<String>()
+        for _ in 0..<50 {
+            results.insert(AWSSignatureV4.canonicalHeaders(["A-H": "2", "a-h": "1", "Host": "x"]).canonical)
+        }
+        XCTAssertEqual(results.count, 1, "canonical headers varied between runs: \(results)")
+    }
+
+    /// R-005 finding 15: the earlier scoping test changed the string-to-sign as
+    /// well as the key, so it could pass even if derivation ignored its inputs.
+    /// This compares the DERIVED KEY BYTES directly.
+    func testTheDerivedSigningKeyItselfChangesWithDateRegionAndService() {
+        func keyBytes(_ s: AWSSignatureV4, _ dateStamp: String) -> Data {
+            s.signingKey(secret: secret, dateStamp: dateStamp).withUnsafeBytes { Data($0) }
+        }
+        let base = keyBytes(AWSSignatureV4(region: "us-east-1", service: "s3"), "20130524")
+        XCTAssertNotEqual(base, keyBytes(AWSSignatureV4(region: "us-east-1", service: "s3"), "20130525"))
+        XCTAssertNotEqual(base, keyBytes(AWSSignatureV4(region: "eu-west-2", service: "s3"), "20130524"))
+        XCTAssertNotEqual(base, keyBytes(AWSSignatureV4(region: "us-east-1", service: "sqs"), "20130524"))
+        XCTAssertEqual(base.count, 32, "HMAC-SHA256 produces 32 bytes")
+    }
 }

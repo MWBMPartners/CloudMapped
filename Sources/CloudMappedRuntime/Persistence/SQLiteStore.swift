@@ -48,6 +48,13 @@ public final class SQLiteStore: @unchecked Sendable {
 
     private var handle: OpaquePointer?
     public let url: URL
+    /// Serialises whole OPERATIONS, not just individual SQLite calls.
+    ///
+    /// SQLite's serialized mode protects each C call; it does NOT protect a
+    /// Swift transaction closure. Without this, caller B's insert could execute
+    /// inside caller A's transaction and vanish when A rolled back, and two
+    /// migrations could plan from the same stale version. Cross-review R-005.
+    private let lock = NSRecursiveLock()
 
     public init(url: URL) throws {
         self.url = url
@@ -99,6 +106,7 @@ public final class SQLiteStore: @unchecked Sendable {
     // MARK: - Primitives
 
     public func execute(_ sql: String) throws {
+        lock.lock(); defer { lock.unlock() }
         var error: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(handle, sql, nil, nil, &error) == SQLITE_OK else {
             let message = error.map { String(cString: $0) } ?? "unknown"
@@ -113,6 +121,10 @@ public final class SQLiteStore: @unchecked Sendable {
     /// multi-row update that fails half-way must leave the database as it was,
     /// not in a shape nobody designed.
     public func inTransaction<T>(_ body: () throws -> T) throws -> T {
+        // Recursive, so `execute` inside `body` does not deadlock, and held for
+        // the WHOLE transaction so no other caller can interleave statements
+        // into it.
+        lock.lock(); defer { lock.unlock() }
         try execute("BEGIN IMMEDIATE;")
         do {
             let value = try body()
@@ -131,27 +143,50 @@ public final class SQLiteStore: @unchecked Sendable {
     public func scalarValue(_ sql: String) throws -> String? { try scalar(sql) }
 
     private func scalar(_ sql: String) throws -> String? {
+        lock.lock(); defer { lock.unlock() }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
             throw StoreError.sql(String(cString: sqlite3_errmsg(handle)))
         }
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
-        guard let text = sqlite3_column_text(statement, 0) else { return nil }
-        return String(cString: text)
+
+        // Every step result other than ROW and DONE is an ERROR, and must throw.
+        // An earlier version treated them all as "no rows", so SQLITE_BUSY, a
+        // runtime SQL error and outright corruption all became `nil` — which
+        // made a failed integrity check look CLEAN and a failed version read
+        // look like version zero. Cross-review R-005.
+        let step = sqlite3_step(statement)
+        switch step {
+        case SQLITE_ROW:
+            guard let text = sqlite3_column_text(statement, 0) else { return nil }
+            return String(cString: text)
+        case SQLITE_DONE:
+            return nil
+        default:
+            throw StoreError.sql("step returned \(step): \(String(cString: sqlite3_errmsg(handle)))")
+        }
     }
 
     private func allRows(_ sql: String) throws -> [String] {
+        lock.lock(); defer { lock.unlock() }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK else {
             throw StoreError.sql(String(cString: sqlite3_errmsg(handle)))
         }
         defer { sqlite3_finalize(statement) }
         var rows: [String] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            if let text = sqlite3_column_text(statement, 0) { rows.append(String(cString: text)) }
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_ROW {
+                if let text = sqlite3_column_text(statement, 0) { rows.append(String(cString: text)) }
+            } else if step == SQLITE_DONE {
+                return rows
+            } else {
+                // Partial rows are worse than none: they look like a complete
+                // answer to a caller that cannot tell.
+                throw StoreError.sql("step returned \(step): \(String(cString: sqlite3_errmsg(handle)))")
+            }
         }
-        return rows
     }
 
     // MARK: - Schema version
@@ -178,7 +213,11 @@ public final class SQLiteStore: @unchecked Sendable {
     /// lose data that was not already lost.
     public func integrityProblems() throws -> [String] {
         let rows = try allRows("PRAGMA integrity_check;")
-        return rows == ["ok"] ? [] : rows
+        // An AFFIRMATIVE "ok" is required. An empty result is not evidence of
+        // health — it is the absence of evidence, and treating it as a pass is
+        // how a database that could not even be read gets reported as clean.
+        if rows == ["ok"] { return [] }
+        return rows.isEmpty ? ["the integrity check returned no result at all"] : rows
     }
 
     // MARK: - Migration
