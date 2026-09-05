@@ -1,0 +1,111 @@
+# =============================================================================
+# CloudMapped — security.yml
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+# Proprietary and confidential.
+#
+# PURPOSE
+#   Scan every push and pull request for committed secrets.
+#
+# WHY THIS EXISTS
+#   §217's security sweep and §219's supply chain. CloudMapped handles provider
+#   credentials and encryption keys, and §255 makes credential safety
+#   non-negotiable — so a secret reaching the history is one of the highest
+#   consequence mistakes available here. .gitignore alone is not a control: it
+#   only helps for paths somebody anticipated.
+#
+#   THE TRAP, recorded because it is silent and expensive: do NOT use
+#   gitleaks/gitleaks-action. On an unlicensed organisation repository it exits
+#   0 WITHOUT SCANNING and reports success — worse than having no scan, because
+#   the green tick is believed. The MIT-licensed CLI is used instead, pinned to
+#   an exact version and verified by SHA-256 before it is executed (§104: never
+#   run a binary you have not verified).
+#
+# HISTORY
+#   Split from governance.yml so a secret-scanning failure is unmistakably a
+#   security event rather than a governance nit.
+# =============================================================================
+
+name: security
+
+on:
+  push:
+    branches: [main, release-candidate, beta, alpha, 'working/**']
+  pull_request:
+    branches: [main, release-candidate, beta, alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  # Verified from the release's own checksums file. Changing the version means
+  # changing this too — that is the point of pinning.
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  secrets:
+    name: secrets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Depth 0 so the scan covers history, not just the tip. A secret
+          # committed and then removed is still a leaked secret.
+          fetch-depth: 0
+
+      - name: Install gitleaks, verifying its checksum first
+        run: |
+          set -euo pipefail
+          file="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${file}"
+          curl -fsSL --retry 3 -o "$file" "$url"
+
+          echo "${GITLEAKS_SHA256}  ${file}" | sha256sum -c - || {
+            echo "::error::gitleaks checksum mismatch. Refusing to execute an unverified binary (§104)."
+            echo "expected ${GITLEAKS_SHA256}"
+            echo "actual   $(sha256sum "$file" | awk '{print $1}')"
+            exit 1
+          }
+
+          tar -xzf "$file" gitleaks
+          chmod +x gitleaks
+          ./gitleaks version
+
+      - name: Prove the scanner actually detects a secret
+        # A scanner that silently does nothing is worse than none, because the
+        # green tick is believed. This plants a detectable secret in a scratch
+        # repository and FAILS THE BUILD if gitleaks does not find it.
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          git -C "$tmp" init -q
+          printf 'aws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n' > "$tmp/leak.txt"
+          git -C "$tmp" add -A
+          git -C "$tmp" -c user.email=ci@example.com -c user.name=ci commit -q -m "planted"
+
+          if ./gitleaks detect --source "$tmp" --no-banner --exit-code 1 >/dev/null 2>&1; then
+            echo "::error::gitleaks did NOT detect a planted secret. The scan cannot be trusted."
+            exit 1
+          fi
+          echo "OK — the scanner detects a planted secret, so a clean result means something."
+          rm -rf "$tmp"
+
+      - name: Scan this repository
+        run: |
+          set -euo pipefail
+          ./gitleaks detect --source . --no-banner --redact --exit-code 1 --report-format sarif --report-path gitleaks.sarif
+          echo "OK — no secrets detected."
+
+      - name: Upload the report when the scan fails
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gitleaks-report
+          path: gitleaks.sarif
+          if-no-files-found: ignore

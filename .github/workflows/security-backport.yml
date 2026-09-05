@@ -1,0 +1,143 @@
+# =============================================================================
+# CloudMapped — security-backport.yml
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+# Proprietary and confidential.
+#
+# PURPOSE
+#   Carry a fix that landed on `main` back onto the channel branches.
+#
+# WHY THIS EXISTS
+#   GitHub raises Dependabot SECURITY pull requests only against the default
+#   branch. CloudMapped's default is `main`, but §194 makes `main` the LAST tier
+#   of a promotion chain — development happens on `alpha`. Without a backport
+#   path a security fix lands on `main` and silently never reaches the branch
+#   anyone is working on, so the vulnerable code keeps shipping forward.
+#
+#   Note what this is NOT for. A commit promoted normally through
+#   working/* -> alpha -> beta -> release-candidate -> main is already an
+#   ancestor of every channel branch, and is skipped. This exists solely for
+#   commits that entered at `main`.
+#
+#   `.github/dependabot.yml` handles the other half — routine VERSION updates on
+#   each branch. `target-branch` does NOT redirect security advisories; that
+#   distinction was got wrong once and corrected by review R-002.
+#
+# KNOWN LIMITATION, stated rather than discovered later:
+#   A pull request opened using GITHUB_TOKEN does NOT trigger other workflows.
+#   Backport PRs will therefore arrive WITHOUT CI having run. Fixing that needs
+#   a personal access token in repository secrets, which is an owner action. The
+#   PR body says so explicitly so nobody merges one believing it was tested.
+# =============================================================================
+
+name: security-backport
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit SHA on main to back-port"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: security-backport-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  backport:
+    name: backport
+    runs-on: ubuntu-latest
+    strategy:
+      # Never cancel siblings: a failure back-porting to one branch must not
+      # abandon the others. A partially applied security fix is the worst
+      # outcome available here.
+      fail-fast: false
+      matrix:
+        target: [release-candidate, beta, alpha]
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Back-port to ${{ matrix.target }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ matrix.target }}
+          COMMIT: ${{ github.event.inputs.commit || github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Refs read back from git are untrusted input. Reject anything that is
+          # not a plain ref or SHA rather than interpolating it into a command.
+          case "$TARGET" in *[!A-Za-z0-9._/-]*) echo "::error::refusing suspicious target"; exit 1;; esac
+          case "$COMMIT" in *[!A-Za-z0-9]*) echo "::error::refusing suspicious commit"; exit 1;; esac
+
+          git config user.name  "cloudmapped-ci"
+          git config user.email "ci@mwbmpartners.ltd"
+
+          if ! git rev-parse --verify --quiet "origin/${TARGET}" >/dev/null; then
+            echo "::notice::origin/${TARGET} does not exist — nothing to do."
+            exit 0
+          fi
+
+          # The normal promotion case: already present, so there is nothing to
+          # back-port. This is the common path and must be quiet.
+          if git merge-base --is-ancestor "$COMMIT" "origin/${TARGET}"; then
+            echo "::notice::${COMMIT} is already an ancestor of ${TARGET} — skipping."
+            exit 0
+          fi
+
+          branch="backport/${TARGET}/${COMMIT:0:12}"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "::notice::${branch} already exists — a back-port is already in flight."
+            exit 0
+          fi
+
+          git checkout -q -b "$branch" "origin/${TARGET}"
+
+          if git cherry-pick -x "$COMMIT" >/dev/null 2>&1; then
+            git push -q origin "$branch"
+            subject="$(git log -1 --format=%s "$COMMIT")"
+            body="$(printf '%s\n' \
+              "Automated back-port of \`${COMMIT}\` from \`main\` to \`${TARGET}\`." \
+              "" \
+              "GitHub raises Dependabot **security** pull requests only against the default" \
+              "branch. §194 makes \`main\` the last tier of a promotion chain, so without this" \
+              "the fix would never reach the branch development actually happens on." \
+              "" \
+              "> **This pull request has NOT been tested by CI.** A pull request opened with" \
+              "> \`GITHUB_TOKEN\` does not trigger other workflows. Re-run the checks manually," \
+              "> or push an empty commit, before merging. Configuring a personal access token" \
+              "> in repository secrets would remove this caveat." \
+              "" \
+              "Original subject: ${subject}")"
+            gh pr create --base "$TARGET" --head "$branch" \
+                         --title "backport(${TARGET}): ${subject}" \
+                         --body "$body"
+            echo "Opened a back-port pull request for ${TARGET}."
+          else
+            git cherry-pick --abort || true
+            # A conflict is not a failure to hide. Raise it as work, because an
+            # unapplied security fix that nobody is told about is the whole
+            # problem this workflow exists to prevent.
+            gh issue create \
+              --title "Manual back-port needed: ${COMMIT:0:12} to ${TARGET}" \
+              --label security \
+              --body "$(printf '%s\n' \
+                "\`${COMMIT}\` could not be cherry-picked cleanly from \`main\` onto \`${TARGET}\`." \
+                "" \
+                "This needs a manual back-port. Until it is done, \`${TARGET}\` does not carry" \
+                "this fix — and every branch promoted from it inherits the gap." \
+                "" \
+                "    git checkout -b backport/${TARGET}/${COMMIT:0:12} origin/${TARGET}" \
+                "    git cherry-pick -x ${COMMIT}   # resolve conflicts" )"
+            echo "::warning::Cherry-pick conflicted for ${TARGET}; raised an issue instead."
+          fi

@@ -19,6 +19,19 @@
 #   Stricter than MeedyaConverter's equivalent, which still permits `@v4`
 #   because it has existing references it cannot flip in one safe commit.
 #   CloudMapped has none, so it starts strict.
+#
+#   KNOWN LIMITATION, stated because a false sense of safety is worse than a
+#   known gap: this validates the FORM of a pin, not its PROVENANCE. A
+#   forty-character hex string that does not correspond to any real commit
+#   passes this check and fails later at workflow runtime; one that corresponds
+#   to a real but unintended commit passes and RUNS. During authoring a SHA was
+#   in fact fabricated here and caught only by querying the GitHub API by hand.
+#
+#   When adding or bumping a pin, resolve it from the release tag rather than
+#   from memory:
+#     gh api repos/<owner>/<repo>/git/ref/tags/<tag> --jq .object.sha
+#     # if that returns an annotated tag object, dereference it:
+#     gh api repos/<owner>/<repo>/git/tags/<sha> --jq .object.sha
 # =============================================================================
 set -euo pipefail
 
