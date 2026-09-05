@@ -116,7 +116,7 @@ jobs:
       - name: Scan this repository
         run: |
           set -euo pipefail
-          ./gitleaks git . --no-banner --redact --exit-code 1 --report-format sarif --report-path gitleaks.sarif
+          ./gitleaks git . --config .gitleaks.toml --no-banner --redact --exit-code 1 --report-format sarif --report-path gitleaks.sarif
           echo "OK — no secrets detected."
 
       - name: Upload the report when the scan fails

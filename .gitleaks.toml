@@ -1,0 +1,39 @@
+# =============================================================================
+# CloudMapped — .gitleaks.toml
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+# Proprietary and confidential.
+#
+# ELI5:
+#   Secret-scanner configuration. It contains exactly one exception, for the
+#   fake key the scanner's own self-test uses.
+#
+# DETAILED:
+#   §217, §219, §255. The default rule set is extended, never replaced —
+#   replacing it is how a scanner quietly stops covering whole classes of secret.
+#
+#   THE ONE ALLOWLIST ENTRY exists because the security workflow plants a dummy
+#   PEM private key to prove the scanner still works (an unknown gitleaks
+#   subcommand exits 0, so a scan that does nothing looks identical to a clean
+#   one). That canary lives in the workflow file, so the scanner finds it — a
+#   TRUE positive on a deliberate fixture.
+#
+#   It is allowlisted by its exact all-zero body, NOT by file path. Exempting
+#   the whole workflow would mean a real secret added to it later goes unnoticed,
+#   which is precisely the kind of quiet coverage hole this file exists to avoid.
+# =============================================================================
+
+title = "CloudMapped"
+
+[extend]
+# Extend the upstream rules; never replace them.
+useDefault = true
+
+[[allowlists]]
+description = """
+The dummy PEM private key used by .github/workflows/security.yml to prove the
+scanner detects secrets. Its body is all zeros and it is not a key. Matched by
+content so that only this exact fixture is exempt.
+"""
+regexes = [
+  '''MIIEowIBAAKCAQEA0{40,}''',
+]
