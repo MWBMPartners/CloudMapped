@@ -240,8 +240,20 @@ final class SFTPProviderTests: XCTestCase {
         watcher.stop()
 
         XCTAssertEqual(try Data(contentsOf: onDisk("big.bin")).count, 400_000)
-        XCTAssertGreaterThan(watcher.samplesTaken, 10,
-                             "the watcher barely ran during the upload, so it proves nothing")
+
+        // NOT ENOUGH LOOKS MEANS "CANNOT TELL", NOT "PASSED" AND NOT "FAILED".
+        //
+        // "I never saw it part-written" from a watcher that barely ran looks
+        // exactly like the right answer and means nothing, so it must not pass.
+        // But it is not a defect in the code either — it is a busy machine. CI
+        // hit this: four samples where an idle machine manages thousands.
+        // Skipping says plainly that this run proved nothing, which is the
+        // honest third option. The property is separately proved, without any
+        // timing, by the two tests below: a failed upload leaves the destination
+        // untouched, and the part-finished bytes live under a temporary name.
+        try XCTSkipUnless(watcher.samplesTaken > 10,
+                          "the watcher managed only \(watcher.samplesTaken) looks during the "
+                          + "upload, so this run cannot tell either way")
         XCTAssertFalse(watcher.sawItPartWritten,
                        "the destination existed part-written during the upload, so an "
                        + "interruption would have left something that looks complete")
@@ -258,9 +270,20 @@ final class SFTPProviderTests: XCTestCase {
             name: "watched.bin", to: nil, maximumChunkBytes: 8192)
         seen.stop()
 
-        XCTAssertTrue(seen.sawATemporaryName,
-                      "nothing temporary ever appeared, so the upload may have been writing "
-                      + "straight to the final name after all")
+        // THE SKIP ONLY GUARDS THE NEGATIVE ANSWER.
+        //
+        // Having SEEN the temporary name is proof, however few looks it took —
+        // one sighting is enough. It is the other answer, "I never saw one",
+        // that is worthless from a watcher that barely ran, because it looks
+        // identical to the real defect. So the sample count is only consulted
+        // when nothing was seen.
+        if !seen.sawATemporaryName {
+            try XCTSkipUnless(seen.samplesTaken > 10,
+                              "the watcher managed only \(seen.samplesTaken) looks and saw "
+                              + "nothing, so this run cannot tell either way")
+            XCTFail("nothing temporary ever appeared in \(seen.samplesTaken) looks, so the "
+                    + "upload may have been writing straight to the final name after all")
+        }
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertEqual(left, ["watched.bin"], "the temporary name was left behind: \(left)")
     }
@@ -277,6 +300,13 @@ final class SFTPProviderTests: XCTestCase {
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertTrue(left.filter { $0.contains("cloudmapped") }.isEmpty,
                       "a half-finished upload was left behind: \(left)")
+        // And, without depending on any timing, the destination was never
+        // created at all. This is the same property the watching test above
+        // looks for while an upload runs — proved here at the moment that
+        // actually matters, when the upload did not finish.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: onDisk("doomed.bin").path),
+                       "the destination exists after an upload that failed, so an "
+                       + "interruption leaves something that looks complete")
     }
 
     /// Uploading over an existing file must be refused. `upload` creates a NEW
@@ -487,7 +517,7 @@ private final class Watcher: @unchecked Sendable {
     }
 
     func start() {
-        Thread { [self] in
+        let thread = Thread { [self] in
             while true {
                 lock.lock(); let carryOn = running; lock.unlock()
                 if !carryOn { break }
@@ -499,7 +529,13 @@ private final class Watcher: @unchecked Sendable {
                 lock.unlock()
                 usleep(200)
             }
-        }.start()
+        }
+        // Asked to be scheduled ahead of ordinary work. Without this the thread
+        // is starved by the very upload it is watching on a busy machine with
+        // few cores — which is what happened on CI: four samples in eight tenths
+        // of a second, where the same loop manages thousands when idle.
+        thread.qualityOfService = .userInteractive
+        thread.start()
     }
 
     func stop() { lock.lock(); running = false; lock.unlock() }
@@ -512,26 +548,31 @@ private final class NameWatcher: @unchecked Sendable {
     private let folder: URL
     private let lock = NSLock()
     private var sawTemporary = false
+    private var samples = 0
     private var running = true
 
     init(folder: URL) { self.folder = folder }
 
     func start() {
-        Thread { [self] in
+        let thread = Thread { [self] in
             while true {
                 lock.lock(); let carryOn = running; lock.unlock()
                 if !carryOn { break }
                 let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-                if names.contains(where: { $0.contains("cloudmapped") }) {
-                    lock.lock(); sawTemporary = true; lock.unlock()
-                }
+                lock.lock()
+                samples += 1
+                if names.contains(where: { $0.contains("cloudmapped") }) { sawTemporary = true }
+                lock.unlock()
                 usleep(200)
             }
-        }.start()
+        }
+        thread.qualityOfService = .userInteractive
+        thread.start()
     }
 
     func stop() { lock.lock(); running = false; lock.unlock() }
     var sawATemporaryName: Bool { lock.lock(); defer { lock.unlock() }; return sawTemporary }
+    var samplesTaken: Int { lock.lock(); defer { lock.unlock() }; return samples }
 }
 
 /// Claims one length and delivers less, so the failure path can be exercised.
