@@ -505,4 +505,81 @@ final class MockProviderTests: XCTestCase {
                            "capability enforcement must precede fault injection")
         }
     }
+
+    // MARK: - R-004 medium regressions
+
+    /// R-004 #15. The limit was checked AFTER appending, so it was exceeded in
+    /// memory before it was enforced — which defeats having one.
+    func testCollectEnforcesItsLimitBeforeAppending() async throws {
+        let p = capable()
+        let item = try await p.upload(zeros(1_000), name: "x", to: nil)
+        do {
+            _ = try await p.download(item.remoteID, range: nil).collect(limit: 10)
+            XCTFail("collect should have refused")
+        } catch let e as ProviderError {
+            XCTAssertEqual(e, .itemTooLarge(limitInBytes: 10))
+        }
+    }
+
+    /// R-004 #15. A non-positive bound is a caller error, not something to
+    /// silently reinterpret as 1 — quietly changing it violates the contract
+    /// the parameter states.
+    func testANonPositiveChunkBoundIsRejectedRatherThanReinterpreted() async {
+        do {
+            for try await _ in InMemoryPayload("abc").chunks(ofAtMost: 0) {}
+            XCTFail("a zero chunk bound should be rejected")
+        } catch let e as ProviderError {
+            XCTAssertEqual(e, .itemTooLarge(limitInBytes: 0))
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+    }
+
+    /// R-004 #13. The ticket was discarded, so an ambiguously-successful
+    /// container creation could not be simulated at all.
+    func testAPostMutationFaultOnContainerCreationStillCreatesIt() async throws {
+        let p = capable {
+            $0.faults = [.init(operation: .containers, callIndex: 0,
+                               error: .indeterminate(detail: "timeout"),
+                               phase: .afterMutationBeforeResponse)]
+        }
+        do {
+            _ = try await p.createContainer(named: "Album", in: nil)
+            XCTFail("the post-mutation fault did not fire")
+        } catch let e as ProviderError {
+            XCTAssertTrue(e.requiresReconciliation)
+        }
+        let count = await p.itemCount()
+        XCTAssertEqual(count, 1, "the container WAS created despite the reported failure")
+    }
+
+    /// R-004 #12. A truncated source must not be committed as a complete
+    /// object. If the source knew its length, a short read is corruption.
+    func testAShortSourceIsRefusedRatherThanStoredTruncated() async throws {
+        let p = capable()
+        do {
+            _ = try await p.upload(TruncatingPayload(claimed: 100, actual: 10),
+                                   name: "short", to: nil, maximumChunkBytes: 8)
+            XCTFail("a short read should not commit")
+        } catch let e as ProviderError {
+            XCTAssertTrue(e.requiresReconciliation, "a truncated upload is ambiguous, not a clean failure")
+        }
+        let count = await p.itemCount()
+        XCTAssertEqual(count, 0)
+    }
+}
+
+/// Claims one length and delivers another, to prove a short read is caught.
+private struct TruncatingPayload: PayloadSource {
+    let claimed: Int
+    let actual: Int
+    var totalBytes: Int64? { Int64(claimed) }
+
+    func chunks(ofAtMost maxBytes: Int) -> AsyncThrowingStream<Data, Error> {
+        let n = actual
+        return AsyncThrowingStream { c in
+            c.yield(Data(repeating: 0, count: n))
+            c.finish()
+        }
+    }
 }

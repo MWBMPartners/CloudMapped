@@ -137,13 +137,24 @@ public struct Endpoint: Sendable, Hashable, Identifiable {
     /// the endpoint may be shared with approved applications (§23).
     public let owningApplication: ClientApplicationID?
 
+    /// Whether reaching this endpoint requires credentials.
+    ///
+    /// Stored rather than inferred from `kind`. Cross-review R-004 found that
+    /// deriving it made ANONYMOUS provider endpoints unrepresentable — a public
+    /// share link is a real §31 case, and §64's preflight using an inferred
+    /// value would have rejected a perfectly valid endpoint. The default still
+    /// comes from `kind`, so the common case needs no thought and the unusual
+    /// one is possible.
+    public let requiresCredentials: Bool
+
     public init(
         id: UUID,
         kind: EndpointKind,
         displayName: String,
         connection: AccountConnection? = nil,
         containerPath: String? = nil,
-        owningApplication: ClientApplicationID? = nil
+        owningApplication: ClientApplicationID? = nil,
+        requiresCredentials: Bool? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -151,20 +162,11 @@ public struct Endpoint: Sendable, Hashable, Identifiable {
         self.connection = connection
         self.containerPath = containerPath
         self.owningApplication = owningApplication
+        self.requiresCredentials = requiresCredentials ?? (kind != .localFilesystem)
     }
 
     /// An endpoint private to one application (§23) versus one CloudMapped owns
     /// and may share.
     public var isApplicationPrivate: Bool { owningApplication != nil }
 
-    /// Whether this endpoint requires credentials to reach.
-    ///
-    /// A local filesystem endpoint does not; everything else normally does. Used
-    /// by §64's preflight to fail early and legibly rather than at transfer time.
-    public var requiresCredentials: Bool {
-        switch kind {
-        case .localFilesystem: false
-        case .provider, .remoteServer, .device, .service: true
-        }
-    }
 }

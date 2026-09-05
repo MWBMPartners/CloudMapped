@@ -115,9 +115,15 @@ public actor CorruptingProvider: StorageProvider {
     public func quota() async throws -> ProviderQuota { try await inner.quota() }
 
     public func download(_ item: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
-        let stream = try await inner.download(item, range: range)
+        // The ticket is reserved BEFORE the first await. Taking it afterwards
+        // made "which call gets corrupted" depend on actor resumption order
+        // rather than invocation order, so concurrent callers could see
+        // different results between runs — determinism this provider claims and
+        // the whole suite relies on (R-004 finding 10). A failed inner call
+        // still consumes its ticket, so the schedule is stable either way.
         let index = downloads
         downloads += 1
+        let stream = try await inner.download(item, range: range)
         guard index % corruptEvery == 0 else { return stream }
 
         // Flip one bit. Subtle corruption is the realistic kind: a truncated

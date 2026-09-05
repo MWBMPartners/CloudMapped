@@ -218,6 +218,87 @@ off every runtime feature; a mismatched `provider.*` now fails closed.
 
 ---
 
+## R-004 — The Swift platform and test-support code
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI 0.153.2, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | Endpoint, ClientApplication, Payload, TransferReceipt, TransferJournal, ConformanceSuite, HostileProviders, MockProvider, and their tests |
+| **Findings** | 17 raised, 17 accepted |
+
+The harshest and most valuable review so far. Codex opened with *"the review is
+not clean in any of the six requested categories"*, and it was right. **Six
+findings were confirmed by probe before being fixed — one of them crashed the
+test process.**
+
+Two defects silently defeated the exact guarantee their component existed to
+provide, which is the worst category of bug in this project: the thing looked
+like it was working.
+
+### Confirmed by probe, then fixed
+
+| # | Defect | Probe result |
+|---|---|---|
+| 1 | **The journal lost ambiguity.** `intent(A), intent(B), outcome(B)` reported no unresolved operation while A was still outstanding — and validation reported no problem | `ambiguous = nil`, `validate = []` |
+| 2 | **A partial journal looked complete.** One entry at sequence 50 recording `committing → committed` validated clean and replayed as finished, needing no reconciliation | `validate = []`, `state = committed`, `needsReconciliation = false` |
+| 3 | **The corruption detector crashed on corruption.** `last.sequence - first.sequence` trapped on `Int.min`/`Int.max` | process crash |
+| 4 | **A timeout was recorded as a failure and cleared the ambiguity.** Outcomes were boolean, so "we don't know" had nowhere to go | `ambiguous = nil` |
+| 5 | **`isSafeToDeleteSource` returned `true` on empty evidence** — empty checksum string, no source identity, no generation, no destination id | `true` |
+| 6 | **`Mirror` and `dump()` leaked the credential key**, bypassing the custom description | key printed in full |
+
+### The two that mattered most
+
+**The journal (1, 2, 3, 4).** In production, finding 1 is a successful upload
+being repeated and a duplicate appearing at the provider — precisely the failure
+§66 exists to prevent, produced by the component built to prevent it. Fixed by
+tracking *every* unresolved intent rather than the most recent; giving each
+invocation an **id** so a stale outcome cannot clear a newer attempt; making
+`OperationResult` three-valued so `.indeterminate` resolves nothing; requiring
+the journal to begin at sequence 0 with a first transition out of `queued`; and
+checking sequence adjacency pairwise so corrupt input cannot trap the detector.
+
+**The conformance suite (7).** `ConformanceFailure` — the suite's *own*
+assertions — fell into the generic catch and became `.passed` for any declared
+operation. A corrupted download, a duplicated listing, a rename that moved the
+content generation and an ineffective delete **all passed**. The suite was
+decorative for exactly the properties it existed to check. Two negative controls
+now prove otherwise: `CorruptingProvider` must fail conformance, and a provider
+refusing with the wrong operation name must fail.
+
+### Also fixed
+
+| # | Defect | Fix |
+|---|---|---|
+| 8 | A refusal naming *any* operation counted as correct, so an undeclared quota call refusing with `nestedFolders` passed | The refusal must name the operation attempted |
+| 10 | `CorruptingProvider` took its ticket *after* an await, so which call got corrupted depended on actor resumption order rather than invocation order | Ticket reserved before the first await |
+| 12 | Cancellation can end an `AsyncThrowingStream` **without throwing**, so a cancelled upload committed the truncated prefix as if complete | Cancellation checked during consumption and before mutation; a short read against a known length is now `.indeterminate` |
+| 13 | `createContainer` discarded its ticket, so an ambiguously-successful container creation could not be simulated | Post-mutation hook invoked |
+| 14 | `Configuration` is a mutable struct, so `pageSize = 0` bypassed the initialiser's guard and produced an endlessly repeating continuation token | Revalidated where it cannot be bypassed |
+| 15 | `collect` appended *then* checked the limit, exceeding it in memory before enforcing it; a non-positive chunk bound was silently reinterpreted as 1 | Checked before appending; invalid bounds rejected |
+| 16 | `requiresCredentials` was derived from `kind`, making anonymous provider endpoints — a real §31 case — unrepresentable | Stored, defaulted from `kind` |
+| 17 | Several tests asserted less than their names claimed | Strengthened alongside the fixes |
+
+### Still open, tracked rather than dropped
+
+Finding **9** — the conformance suite's remaining weaknesses: an empty listing
+passes "without loss"; rename does not assert the metadata generation changed;
+failed uploads silently remove download, rename and delete coverage; ranges,
+nested folders and container creation are not individually reported. Finding
+**11** — `EventuallyConsistentProvider` visibility can regress across actor
+reentrancy, and the shared counter advances on rename/delete while container
+creation never starts a delay.
+
+### Confirmed clean
+
+- No `Sendable` or `nonisolated` misuse in the actors. Mutating `readsSinceWrite`
+  inside a synchronous `filter` is actor-isolated and not a race.
+- `ClientApplication` scope membership and protocol-range negotiation.
+- MockProvider's retained call tickets and post-stream quota/parent checks avoid
+  the obvious reentrancy errors.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies

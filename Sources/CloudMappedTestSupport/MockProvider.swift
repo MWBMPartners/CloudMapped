@@ -166,6 +166,12 @@ public actor MockProvider: StorageProvider {
     public nonisolated var manifest: ProviderManifest { configuration.manifest }
 
     public init(configuration: Configuration, connectionID: UUID = UUID(uuidString: "00000000-0000-0000-0000-0000000000C0")!) {
+        // Configuration is a mutable struct, so a caller can construct a valid
+        // one and then assign pageSize = 0, bypassing the initialiser's guard —
+        // producing a listing that returns the same continuation token forever
+        // (R-004 finding 14). Revalidate here, where it cannot be bypassed.
+        precondition(configuration.pageSize > 0,
+                     "MockProvider pageSize must be positive; \(configuration.pageSize) would never advance a listing")
         self.configuration = configuration
         self.connectionID = connectionID
     }
@@ -304,7 +310,20 @@ public actor MockProvider: StorageProvider {
         // provider then fails.
         var data = Data()
         for try await chunk in source.chunks(ofAtMost: maximumChunkBytes) {
+            // Cancellation can end an AsyncThrowingStream iteration WITHOUT
+            // throwing, so without this the loop would exit early and the
+            // truncated prefix would be committed as if complete
+            // (R-004 finding 12).
+            try Task.checkCancellation()
             data.append(chunk)
+        }
+        try Task.checkCancellation()
+        // If the source knew its length, a short read is a truncation, not a
+        // successful small upload. Committing it would silently store a
+        // corrupted object.
+        if let expected = source.totalBytes, Int64(data.count) != expected {
+            throw ProviderError.indeterminate(
+                detail: "source ended after \(data.count) of \(expected) bytes")
         }
         if let maximum = configuration.maximumItemBytes, Int64(data.count) > maximum {
             throw ProviderError.itemTooLarge(limitInBytes: maximum)
@@ -404,7 +423,7 @@ public actor MockProvider: StorageProvider {
     }
 
     public func createContainer(named name: String, in parent: RemoteItemID?) async throws -> RemoteItem {
-        try await begin(.containers, mutating: true)
+        let ticket = try await begin(.containers, mutating: true)
         if name.isEmpty { throw ProviderError.invalidName(name) }
         if let parent {
             try requireContainer(parent)
@@ -419,6 +438,11 @@ public actor MockProvider: StorageProvider {
             metadataGeneration: Generation("m-\(remoteID.rawValue)-0")
         )
         items[remoteID] = container
+        // Previously the ticket was discarded here, so an
+        // afterMutationBeforeResponse fault on .containers never fired and an
+        // ambiguously-successful container creation could not be simulated
+        // (R-004 finding 13).
+        try afterMutation(.containers, ticket)
         return container
     }
 

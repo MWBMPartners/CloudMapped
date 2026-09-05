@@ -86,12 +86,16 @@ public extension PayloadStream {
     /// how much memory is acceptable rather than an accident. Exceeding it
     /// throws instead of growing without bound.
     func collect(limit: Int) async throws -> Data {
+        guard limit >= 0 else { throw ProviderError.itemTooLarge(limitInBytes: Int64(limit)) }
         var out = Data()
         for try await chunk in bytes {
-            out.append(chunk)
-            if out.count > limit {
+            // Checked BEFORE appending. Appending first and checking after
+            // means the limit is exceeded in memory before it is enforced —
+            // which defeats the point of having one (R-004 finding 15).
+            guard out.count + chunk.count <= limit else {
                 throw ProviderError.itemTooLarge(limitInBytes: Int64(limit))
             }
+            out.append(chunk)
         }
         return out
     }
@@ -107,11 +111,17 @@ public struct InMemoryPayload: PayloadSource {
 
     public func chunks(ofAtMost maxBytes: Int) -> AsyncThrowingStream<Data, Error> {
         let payload = data
-        let bound = Swift.max(1, maxBytes)
         return AsyncThrowingStream { continuation in
+            // A non-positive bound is a caller error, not something to silently
+            // reinterpret as 1 — quietly changing it violates the contract the
+            // parameter states (R-004 finding 15).
+            guard maxBytes > 0 else {
+                continuation.finish(throwing: ProviderError.itemTooLarge(limitInBytes: Int64(maxBytes)))
+                return
+            }
             var offset = 0
             while offset < payload.count {
-                let end = Swift.min(offset + bound, payload.count)
+                let end = Swift.min(offset + maxBytes, payload.count)
                 continuation.yield(payload.subdata(in: offset..<end))
                 offset = end
             }
