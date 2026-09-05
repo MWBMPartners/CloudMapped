@@ -27,6 +27,20 @@ final class SFTPConversationTests: XCTestCase {
             let m = all[index]
             return (UInt32(m[5]) << 24) | (UInt32(m[6]) << 16) | (UInt32(m[7]) << 8) | UInt32(m[8])
         }
+
+        /// Every read request that was sent, with the part of the file it asked
+        /// for — so an answer can be matched to a question by its CONTENT rather
+        /// than by the order things happened to be sent in.
+        func readRequests() -> [(number: UInt32, offset: UInt64)] {
+            all.compactMap { message in
+                guard message.count > 5,
+                      message[4] == SFTPMessageKind.read.rawValue else { return nil }
+                var reader = SFTPReader(Array(message.dropFirst(5)))
+                guard let number = reader.readUInt32(), reader.readBytes() != nil,
+                      let offset = reader.readUInt64() else { return nil }
+                return (number, offset)
+            }
+        }
     }
 
     private func conversation(_ sent: Sent) -> SFTPConversation {
@@ -55,28 +69,42 @@ final class SFTPConversationTests: XCTestCase {
     /// Several questions at once is where the speed comes from — waiting for
     /// each answer before asking the next costs a full round trip per block.
     /// Each caller must get its own answer, not somebody else's.
+    ///
+    /// The answers are matched to the questions by what is INSIDE each message,
+    /// not by the order they were sent in. Three tasks started together reach
+    /// the conversation in whatever order the system feels like, so an earlier
+    /// version of this test that assumed the send order matched the declaration
+    /// order failed about one run in five — and would have looked exactly like a
+    /// real correlation bug.
     func testSeveralQuestionsAtOnceEachGetTheirOwnAnswer() async throws {
         let sent = Sent()
         let talk = conversation(sent)
 
+        // Each caller asks for a different part of the file, and expects the
+        // answer belonging to that part.
+        let expected: [UInt64: UInt8] = [0: 0xAA, 8: 0xBB, 16: 0xCC]
+
         async let first = talk.askForBytes { SFTPRequest.read(id: $0, handle: [1], offset: 0, length: 8) }
         async let second = talk.askForBytes { SFTPRequest.read(id: $0, handle: [1], offset: 8, length: 8) }
         async let third = talk.askForBytes { SFTPRequest.read(id: $0, handle: [1], offset: 16, length: 8) }
-        try await Task.sleep(nanoseconds: 60_000_000)
+        try await Task.sleep(nanoseconds: 100_000_000)
 
-        let numbers = (0..<3).compactMap { sent.numberIn($0) }
-        XCTAssertEqual(numbers.count, 3)
-        XCTAssertEqual(Set(numbers).count, 3, "two questions were given the same number")
+        let questions = sent.readRequests()
+        XCTAssertEqual(questions.count, 3, "not every question was sent")
+        XCTAssertEqual(Set(questions.map(\.number)).count, 3,
+                       "two questions were given the same number")
 
-        // Answered out of order, which is exactly what a real server does.
-        await talk.deliver(.data(requestID: numbers[2], bytes: [0xCC]))
-        await talk.deliver(.data(requestID: numbers[0], bytes: [0xAA]))
-        await talk.deliver(.data(requestID: numbers[1], bytes: [0xBB]))
+        // Answered in a deliberately jumbled order, which is exactly what a real
+        // server does when several requests are outstanding.
+        for question in questions.reversed() {
+            let answer = try XCTUnwrap(expected[question.offset])
+            await talk.deliver(.data(requestID: question.number, bytes: [answer]))
+        }
 
         let (a, b, c) = try await (first, second, third)
-        XCTAssertEqual(a, [0xAA], "the first caller got somebody else's answer")
-        XCTAssertEqual(b, [0xBB])
-        XCTAssertEqual(c, [0xCC])
+        XCTAssertEqual(a, [0xAA], "the caller asking for byte 0 got somebody else's answer")
+        XCTAssertEqual(b, [0xBB], "the caller asking for byte 8 got somebody else's answer")
+        XCTAssertEqual(c, [0xCC], "the caller asking for byte 16 got somebody else's answer")
     }
 
     // MARK: - The three sharp edges
