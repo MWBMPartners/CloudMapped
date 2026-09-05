@@ -524,6 +524,69 @@ rule can be modelled in twenty lines of Python, model it and try to break it.
 
 ---
 
+## R-009 — Downloads, the queue's neighbours, and the rules for trying again
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | `StagingFile`, `ProviderBreaker`, `RetryPolicy`, `TransferRecoveryPass`, `TransferRegister`, the engine's download path, and four test files |
+| **Findings** | 15 — 8 high severity, 5 medium, 2 hollow tests |
+| **Disposition** | **All 15 accepted and fixed.** Nothing rejected. |
+| **Evidence** | 419 tests, 0 failures |
+
+### The eight that could have cost somebody a file
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 1 | A staging path could be a shortcut to the user's document, or the SAME file under a second name, or a folder. Writing followed the shortcut and wrote into the document; throwing away a folder would have taken everything inside it. Nothing established that the thing being written to belonged to this download | all three are refused outright, with a check that is also available to a caller before it commits to a download |
+| 2 | The "has the file changed?" check ran only when BOTH markers existed. With either missing, a part-finished copy of one version had the end of another appended to it | see below — one rule replaced all of these |
+| 3 | Even matching markers did not protect the request that followed: the file could be replaced between asking and fetching, and a same-length replacement produced an old-start/new-end file that passed every check | " |
+| 4 | A part-finished file with a hole in it — what a crash between the length being recorded and the bytes landing leaves — was resumed on its apparent length, and passed verification whenever no fingerprint happened to be available | " |
+| 9 | A service that would not say how big a file is meant no range could be worked out, so the WHOLE file was appended to what was already held, duplicating it | " |
+| 5 | Two downloads writing to one staging path each moved to the end and then both wrote from there, so one silently overwrote the other and the result was the right length and a mixture of two files | refused within a process, the same way two records of one job are |
+| 6 | The startup sweep sent downloads through the same reconciliation as uploads. The file at the far end is untouched and matches perfectly, so a download interrupted at ten per cent was recorded as **finished** | downloads are left ready for the ordinary entry point, which resumes correctly, and the sweep claims nothing about them |
+| 7 | A connection dropping mid-download was wrapped as a disk error, so it never reached the handler that knows what to do about an interrupted transfer. The job was left in a state the ordinary entry point could not resume from at all — a second attempt failed on an impossible change of state | the transfer's own errors pass through unchanged, and the entry point picks a job up from wherever it stopped |
+
+**Findings 2, 3, 4 and 9 all had one answer: carry on only when the result can be
+proven afterwards.** Each of them produces a file of the right length that
+nothing about the transfer would question, and comparing lengths catches none of
+them. Comparing the finished file against a fingerprint catches all four. So
+resuming now requires a known size, a matching content marker, *and* a
+fingerprint that will be available at the end. Without all three the part
+already held is discarded and the file fetched afresh — slower, and correct.
+
+### The rest
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 8 | A detected corruption left the staging file at full length, so every retry took the "already fully fetched" path, checked the same wrong bytes and failed identically — a retry that could never repair anything | a result proven wrong is thrown away, so the next attempt starts clean. This is a justified removal: it is proven not to be the file being fetched |
+| 10 | One badly-named file during a breaker's trial attempt locked a service away **permanently**. The early returns for failures that say nothing about a service's health never gave the trial slot back | any reported outcome ends the trial, whatever it was. An unused trial can also be handed back |
+| 11 | The trial was a flag, not an identity, so an unrelated older job's failure cleared somebody else's trial slot — leaving one job running while a second was let through as though it were alone | the trial is a token that must come back with the result |
+| 12 | A service asking to be left alone for 9,999 seconds was asked again after 120. That is not a compromise, it is ignoring the instruction — and the repeated refusals used up the attempt budget, so the transfer gave up before the service had said it was ready | guidance is obeyed in full. Waiting is durable now, so a long wait costs nothing. Beyond a day it is reported instead, because a service asking for that is not asking us to wait — it is saying it cannot help |
+| A | Ownership was not re-checked after the network wait, so two processes could write competing conclusions into one job's record | confirmed again before anything is written down |
+| B | The lease was released before the journal was closed, in an unawaited task. Another sweep could take the lease, fail to open the still-open record, and permanently set aside a perfectly recoverable job | closed first, released second |
+| C | `try?` hid failed writes. A job could be reported as needing a person while the durable record still had it queued for automatic recovery — so nobody would ever be told | a write that fails is reported as the two records having drifted apart |
+
+### The two hollow tests
+
+`testAnAlreadyCompleteDownloadIsOnlyChecked` asserted success and nothing else,
+so fetching the whole file again would have passed it — it now counts the
+fetches. And `testTheWaitNeverGrowsPastTheCeiling` used a budget whose largest
+wait was 64 seconds, so removing the 120-second cap entirely would still have
+passed; it now uses a budget generous enough that the doubling actually reaches
+the ceiling, and asserts that it did.
+
+### What this review did that the others did not
+
+It attacked the **filesystem**, which none of the previous eight had. Three of
+the four worst findings — the shortcut, the second name for the same file, and
+two writers at one path — are not about protocols or state machines at all. They
+are about the fact that a path is not a file, and that the thing at the end of it
+may be something the user cares about.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -533,4 +596,4 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 |---|---|---|
 | R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
 | R-005 | CI and security workflows | complete |
-| R-009 | The SFTP provider, once the dependency decision is made | pending |
+| R-010 | The transfer queue, and the SFTP provider once the dependency decision is made | pending |

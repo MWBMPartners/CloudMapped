@@ -336,7 +336,21 @@ public struct TransferEngine: Sendable {
         expectedContentMarker: Generation? = nil
     ) async throws -> TransferOutcome {
 
-        try await journal.transition(to: .validating, reason: "checking before fetching")
+        // A second attempt starts from wherever the last one stopped, which is
+        // usually not the beginning. An earlier version always took the ordinary
+        // route from queued, so the second attempt failed on an impossible
+        // change of state and the job could never be resumed at all.
+        // Cross-review R-009.
+        let startingState = await journal.state
+        if startingState == .validating {
+            // Already there; nothing to record.
+        } else if startingState.ordinarySuccessors.contains(.validating) {
+            try await journal.transition(to: .validating, reason: "checking before fetching")
+        } else {
+            try await journal.recoveryTransition(
+                to: .validating,
+                reason: "picking this up again from \(startingState.rawValue)")
+        }
 
         // What is at the far end now?
         let remote: RemoteItem?
@@ -354,14 +368,52 @@ public struct TransferEngine: Sendable {
 
         var alreadyHere = try staging.bytesAlreadyHere()
 
-        // THE CHECK THAT PREVENTS TWO VERSIONS BEING SPLICED TOGETHER.
+        // THE ONE RULE THAT MAKES CARRYING ON SAFE:
+        // ONLY CARRY ON IF THE RESULT CAN BE PROVEN AFTERWARDS.
+        //
+        // Carrying on from byte 900,000 goes wrong in several ways that all look
+        // identical afterwards — a file of the right length that nothing about
+        // the transfer would question:
+        //
+        //   - Somebody replaced the file while we were away, so the end of a new
+        //     version is spliced onto the start of an old one.
+        //   - The part already held has a hole in it, because a machine died
+        //     after the operating system recorded the file as longer and before
+        //     the bytes reached the disk.
+        //   - The far end will not say how big the file is, so "everything after
+        //     what we have" cannot be expressed and the whole thing is appended
+        //     to the part already held, duplicating it.
+        //
+        // Comparing lengths catches none of them. Comparing the finished file
+        // against a fingerprint catches all three. So carrying on is allowed
+        // ONLY when a fingerprint will be available at the end — and when it is
+        // not, the part already held is discarded and the file fetched afresh.
+        // Slower, and correct. Cross-review R-009.
+        let fingerprintWillBeAvailable =
+            remote.remoteChecksum != nil || precondition.sourceChecksum != nil
+        let sizeIsKnown = remote.sizeInBytes != nil
+        let unchanged: Bool = {
+            guard let expectedContentMarker, let actual = remote.contentGeneration else {
+                // One or both markers missing: we cannot establish that it is
+                // the same file, so we must not assume it is.
+                return false
+            }
+            return actual == expectedContentMarker
+        }()
+
         var startedAgainBecause: String? = nil
-        if alreadyHere > 0, let expectedContentMarker,
-           let actual = remote.contentGeneration, actual != expectedContentMarker {
+        if alreadyHere > 0 && !(unchanged && sizeIsKnown && fingerprintWillBeAvailable) {
             try staging.discardBecauseItIsProvenUseless()
             alreadyHere = 0
-            startedAgainBecause = "the file at the far end changed while we were away, so what "
-                + "had already been fetched belonged to a version that no longer exists"
+            startedAgainBecause = !unchanged
+                ? "we cannot establish that the file at the far end is still the one we started "
+                  + "fetching, so what we already had is discarded rather than joined onto the "
+                  + "end of something else"
+                : (!sizeIsKnown
+                   ? "the far end will not say how big the file is, so there is no way to ask "
+                     + "for only the part we are missing"
+                   : "there will be no fingerprint to check the result against, and carrying on "
+                     + "cannot be proven correct without one")
         }
 
         // Already complete? Then there is nothing to fetch, only to check.
@@ -426,6 +478,10 @@ public struct TransferEngine: Sendable {
         } catch let failure as ProviderError {
             try await journal.transition(to: .retryableFailure, reason: "\(failure)")
             throw TransferFailure.providerRefused(failure)
+        } catch is CancellationError {
+            try await journal.transition(
+                to: .retryableFailure, reason: "the transfer was stopped part-way")
+            throw CancellationError()
         }
         _ = fetched
 
@@ -444,6 +500,12 @@ public struct TransferEngine: Sendable {
         let onDisk = try staging.bytesAlreadyHere()
         if let expected = remote.sizeInBytes, onDisk != expected {
             let why = "fetched \(onDisk) bytes but the file is \(expected)"
+            // Thrown away, because it is now PROVEN not to be the file we are
+            // fetching. Leaving it would make every future attempt take the
+            // "already fully fetched" path, check the same wrong bytes and fail
+            // in exactly the same way, for ever — a retry that can never repair
+            // anything. Cross-review R-009.
+            if onDisk > expected { try? staging.discardBecauseItIsProvenUseless() }
             try await journal.transition(to: .retryableFailure, reason: why)
             throw TransferFailure.whatArrivedIsNotWhatWasSent(why)
         }
@@ -462,6 +524,10 @@ public struct TransferEngine: Sendable {
                 let why = "what was fetched does not match the fingerprint of the file at the "
                     + "far end. It may have been damaged on the way, or a part-finished copy "
                     + "may have had a hole in it."
+                // Thrown away for the same reason as above: it is proven not to
+                // be the file being fetched, and keeping it would make every
+                // future attempt check the same wrong bytes and fail identically.
+                try? staging.discardBecauseItIsProvenUseless()
                 try await journal.transition(to: .retryableFailure, reason: why)
                 throw TransferFailure.whatArrivedIsNotWhatWasSent(why)
             }

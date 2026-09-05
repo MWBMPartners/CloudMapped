@@ -89,14 +89,28 @@ final class RetryPolicyTests: XCTestCase {
         XCTAssertTrue(why.contains("kept failing"), why)
     }
 
-    func testTheWaitNeverGrowsPastTheCeiling() {
-        for attempt in 1...15 {
-            let decision = policy.decide(
+    /// The wait doubles, and stops doubling at the ceiling.
+    ///
+    /// The budget here is deliberately generous, so the doubling actually
+    /// REACHES the ceiling. The earlier version of this test used the default
+    /// eight-attempt budget, whose largest wait is 64 seconds — so removing the
+    /// 120-second cap entirely would still have passed it. Cross-review R-009.
+    func testTheWaitGrowsToTheCeilingAndStopsThere() {
+        let patient = RetryPolicy(
+            whenGoingTooFast: RetryBudget(maximumAttempts: 40, firstWait: .seconds(1),
+                                          longestWait: .seconds(120)),
+            whenSomethingWentWrongBriefly: .doNotRetry)
+        var reachedTheCeiling = false
+        for attempt in 1...30 {
+            let decision = patient.decide(
                 after: .rateLimited(retryAfter: nil), attemptsSoFar: attempt, randomFraction: 1.0)
-            if let wait = seconds(decision) {
-                XCTAssertLessThanOrEqual(wait, 120.0, "attempt \(attempt) waited \(wait)s")
-            }
+            guard let wait = seconds(decision) else { continue }
+            XCTAssertLessThanOrEqual(wait, 120.0, "attempt \(attempt) waited \(wait)s")
+            if wait == 120.0 { reachedTheCeiling = true }
         }
+        XCTAssertTrue(reachedTheCeiling,
+                      "the doubling never reached the ceiling, so removing the ceiling "
+                      + "would not have failed this test")
     }
 
     /// Doubling a wait enough times overflows. A crash inside the code that
@@ -129,13 +143,29 @@ final class RetryPolicyTests: XCTestCase {
         XCTAssertEqual(seconds(decision), 45)
     }
 
-    /// Guidance beyond the ceiling is capped rather than obeyed literally, so a
-    /// service cannot park a transfer for a week by saying so.
-    func testGuidanceLongerThanTheCeilingIsCapped() {
+    /// Guidance is obeyed in full, not shortened to our own ceiling.
+    ///
+    /// The earlier version of this test enforced the opposite and was wrong.
+    /// Asking again after 120 seconds when the service said 9,999 is not a
+    /// compromise — it is ignoring the instruction, and the repeated refusals
+    /// then used up the attempt budget so the transfer gave up before the
+    /// service had even said it was ready. Cross-review R-009.
+    func testGuidanceIsObeyedInFullRatherThanShortened() {
         let decision = policy.decide(
             after: .rateLimited(retryAfter: .seconds(9999)),
             attemptsSoFar: 1, randomFraction: 0)
-        XCTAssertEqual(seconds(decision), 120)
+        XCTAssertEqual(seconds(decision), 9999)
+    }
+
+    /// But a service asking for more than a day is not asking us to wait. It is
+    /// telling us it cannot serve us, and somebody should be told.
+    func testGuidanceBeyondAnySensibleWaitIsReportedRatherThanObeyed() {
+        guard case let .stopAndExplain(why) = policy.decide(
+            after: .rateLimited(retryAfter: .seconds(60 * 60 * 48)),
+            attemptsSoFar: 1, randomFraction: 0) else {
+            return XCTFail("a two-day wait was accepted as a retry")
+        }
+        XCTAssertTrue(why.contains("cannot help"), why)
     }
 
     // MARK: - Spreading the waiting out

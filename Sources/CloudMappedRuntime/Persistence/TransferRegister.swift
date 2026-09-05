@@ -55,6 +55,14 @@ public struct RegisteredTransfer: Sendable, Hashable {
     public let sourceSizeBytes: Int64?
     public let sourceChecksum: String?
     public let verification: VerificationLevel
+    /// How urgent this is. A save somebody is waiting for should not queue
+    /// behind a housekeeping sweep merely because the sweep was created first.
+    public let priority: TransferPriority
+    /// The earliest moment this should be attempted again. Written down rather
+    /// than held in memory, so a job told to wait thirty seconds does not forget
+    /// that the moment the app closes and come straight back on the next start.
+    public let notBefore: Date?
+    public let attempts: Int
     /// When this was set aside for a person, if it was.
     public let setAsideAt: Date?
     /// A plain account of what was found and what was deliberately not done.
@@ -71,8 +79,12 @@ public struct RegisteredTransfer: Sendable, Hashable {
         targetIdentifier: RemoteItemID? = nil,
         sourceSizeBytes: Int64? = nil, sourceChecksum: String? = nil,
         verification: VerificationLevel = .standard,
+        priority: TransferPriority = .normal, notBefore: Date? = nil, attempts: Int = 0,
         setAsideAt: Date? = nil, setAsideReason: String? = nil
     ) {
+        self.priority = priority
+        self.notBefore = notBefore
+        self.attempts = attempts
         self.setAsideAt = setAsideAt
         self.setAsideReason = setAsideReason
         self.job = job
@@ -115,15 +127,16 @@ public actor TransferRegister {
         targetName: String? = nil, targetContainer: RemoteItemID? = nil,
         targetIdentifier: RemoteItemID? = nil,
         sourceSizeBytes: Int64? = nil, sourceChecksum: String? = nil,
-        verification: VerificationLevel = .standard
+        verification: VerificationLevel = .standard,
+        priority: TransferPriority = .normal, notBefore: Date? = nil
     ) throws {
         let stamp = Int64(moment.timeIntervalSince1970)
         try store.run("""
             INSERT INTO transfers (
                 job, connection, item, state, journal_path, created_at, updated_at,
                 operation, target_name, target_container, target_identifier,
-                source_size_bytes, source_checksum, verification)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                source_size_bytes, source_checksum, verification, priority, not_before)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(job) DO UPDATE SET
                 item              = excluded.item,
                 state             = excluded.state,
@@ -137,7 +150,8 @@ public actor TransferRegister {
                 .text(operation.rawValue), .text(targetName),
                 .text(targetContainer?.rawValue), .text(targetIdentifier?.rawValue),
                 .integer(sourceSizeBytes), .text(sourceChecksum),
-                .text(verification.rawValue),
+                .text(verification.rawValue), .text(priority.rawValue),
+                .integer(notBefore.map { Int64($0.timeIntervalSince1970) }),
             ])
     }
 
@@ -218,6 +232,65 @@ public actor TransferRegister {
             [], read: Self.read)
     }
 
+    /// Says a job should not be attempted again until a given moment, and counts
+    /// the attempt.
+    ///
+    /// Written down rather than kept in memory. A job told to wait thirty
+    /// seconds forgets that the instant the app closes, and comes back
+    /// immediately on the next start — hammering a service that had just asked
+    /// to be left alone.
+    public func waitUntil(_ moment: Date, for job: UUID, at now: Date = Date()) throws {
+        try store.run("""
+            UPDATE transfers
+            SET not_before = ?, attempts = attempts + 1, updated_at = ?
+            WHERE job = ?;
+            """, [.integer(Int64(moment.timeIntervalSince1970)),
+                  .integer(Int64(now.timeIntervalSince1970)), .text(job.uuidString)])
+        guard store.lastChangeCount == 1 else {
+            throw SQLiteStore.StoreError.sql("no transfer is listed under \(job)")
+        }
+    }
+
+    /// Everything that could run right now, most urgent first.
+    ///
+    /// Excludes anything finished, anything waiting for a person, and anything
+    /// that has been told to wait. Ordered by urgency and then by age, so a save
+    /// somebody is waiting for does not queue behind a housekeeping sweep merely
+    /// because the sweep was created first — and so that within one level of
+    /// urgency, nothing is starved by newer arrivals.
+    public func runnable(at moment: Date = Date(), limit: Int = 100) throws -> [RegisteredTransfer] {
+        let finished = [TransferState.committed, .terminalFailure, .cancelled]
+            .map { "'\($0.rawValue)'" }.joined(separator: ", ")
+        let order = TransferPriority.allCases.sorted()
+            .enumerated()
+            .map { "WHEN '\($0.element.rawValue)' THEN \($0.offset)" }
+            .joined(separator: " ")
+        // The state names and the urgency levels are this file's own constants,
+        // not anything a user or a service supplied, so putting them straight
+        // into the text is safe here. Every value that comes from outside goes
+        // in as a separate value.
+        return try store.query("""
+            \(Self.columns)
+            WHERE state NOT IN (\(finished))
+              AND set_aside_at IS NULL
+              AND (not_before IS NULL OR not_before <= ?)
+              AND (owner IS NULL OR owner_expires_at IS NULL OR owner_expires_at <= ?)
+            ORDER BY CASE priority \(order) ELSE 99 END, created_at
+            LIMIT ?;
+            """, [.integer(Int64(moment.timeIntervalSince1970)),
+                  // ANYTHING SOMEBODY IS ALREADY DOING IS NOT WORK TO HAND OUT.
+                  //
+                  // Without this the same job comes back every time the question
+                  // is asked, because holding it does not stop it looking
+                  // runnable — so a ceiling of three would hand out the same
+                  // three jobs over and over. A claim that has run out does not
+                  // count, which is what lets a job survive the process that
+                  // held it dying.
+                  .integer(Int64(moment.timeIntervalSince1970)),
+                  .integer(Int64(limit))],
+            read: Self.read)
+    }
+
     public func count() throws -> Int {
         try store.query("SELECT COUNT(*) FROM transfers;") { Int($0.integer(0) ?? 0) }.first ?? 0
     }
@@ -226,7 +299,7 @@ public actor TransferRegister {
         SELECT job, connection, item, state, journal_path, created_at, updated_at,
                operation, target_name, target_container, target_identifier,
                source_size_bytes, source_checksum, verification,
-               set_aside_at, set_aside_reason
+               set_aside_at, set_aside_reason, priority, not_before, attempts
         FROM transfers
         """
 
@@ -256,6 +329,10 @@ public actor TransferRegister {
             sourceSizeBytes: row.integer(11),
             sourceChecksum: row.text(12),
             verification: row.text(13).flatMap(VerificationLevel.init(rawValue:)) ?? .standard,
+            priority: row.text(16).flatMap(TransferPriority.init(rawValue:)) ?? .normal,
+            notBefore: row.isNull(17) ? nil
+                : Date(timeIntervalSince1970: TimeInterval(row.integer(17) ?? 0)),
+            attempts: Int(row.integer(18) ?? 0),
             setAsideAt: row.isNull(14) ? nil
                 : Date(timeIntervalSince1970: TimeInterval(row.integer(14) ?? 0)),
             setAsideReason: row.text(15))

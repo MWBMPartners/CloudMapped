@@ -51,7 +51,13 @@ public enum BreakerVerdict: Sendable, Hashable, CustomStringConvertible {
     case waitUntil(Date, becauseOf: String)
     /// The cooling-off period has ended and this is the ONE attempt allowed
     /// through to see whether things have improved.
-    case tryOneToSeeIfItIsBetter
+    ///
+    /// The token has to come back with the result. Without it the breaker cannot
+    /// tell this attempt's outcome from any other job's, and an unrelated
+    /// failure would clear this attempt's slot — leaving one job still running
+    /// while a second is let through as though it were the only one.
+    /// Cross-review R-009.
+    case tryOneToSeeIfItIsBetter(token: UUID)
 
     public var description: String {
         switch self {
@@ -87,8 +93,10 @@ public actor ProviderBreaker {
         /// How many times in a row the cooling-off has been extended. Resets on
         /// any success.
         var timesExtended = 0
-        /// True while the one trial attempt is out and has not reported back.
-        var trialIsOut = false
+        /// Which attempt is out checking whether the service has recovered, if
+        /// any. An identity rather than a flag, so a result can be matched to
+        /// the attempt that produced it.
+        var trialOut: UUID?
     }
 
     private var health: [ProviderIdentifier: Health] = [:]
@@ -119,18 +127,31 @@ public actor ProviderBreaker {
         // Letting them all through at once is how a service that has just come
         // back is knocked over again by the queue that built up while it was
         // away.
-        guard !state.trialIsOut else {
+        guard state.trialOut == nil else {
             return .waitUntil(
-                until.addingTimeInterval(1),
+                // Pushed forward from NOW, not from a moment that has already
+                // passed. Returning a time in the past told a caller to come
+                // back immediately, which is the opposite of what was meant.
+                clock().addingTimeInterval(5),
                 becauseOf: "one job is already checking whether \(provider) has recovered")
         }
-        state.trialIsOut = true
+        let token = UUID()
+        state.trialOut = token
         health[provider] = state
-        return .tryOneToSeeIfItIsBetter
+        return .tryOneToSeeIfItIsBetter(token: token)
     }
 
     /// Records that work against this service went fine.
-    public func recordSuccess(for provider: ProviderIdentifier) {
+    public func recordSuccess(for provider: ProviderIdentifier, trial: UUID? = nil) {
+        guard var state = health[provider] else { return }
+        // A success from a job that is NOT the trial attempt is good news but it
+        // does not end the trial — the trial is still out, and clearing
+        // everything would let a second job through beside it.
+        if let out = state.trialOut, let trial, out != trial {
+            state.failuresInARow = 0
+            health[provider] = state
+            return
+        }
         health[provider] = nil
     }
 
@@ -139,21 +160,37 @@ public actor ProviderBreaker {
     /// Returns the verdict that now applies, so a caller does not have to ask
     /// again straight away.
     @discardableResult
-    public func recordFailure(_ failure: ProviderError, for provider: ProviderIdentifier) -> BreakerVerdict {
+    public func recordFailure(
+        _ failure: ProviderError, for provider: ProviderIdentifier, trial: UUID? = nil
+    ) -> BreakerVerdict {
+        var state = health[provider] ?? Health()
+
+        // WHATEVER THE FAILURE WAS, A TRIAL THAT REPORTS BACK IS NO LONGER OUT.
+        //
+        // This has to come before every other decision. An earlier version
+        // returned early for failures that say nothing about the service's
+        // health — a refused password, an unknown outcome — and those early
+        // returns never cleared the trial. So one badly-named file during a
+        // trial locked the service away permanently, for everybody, even after
+        // it had fully recovered. Cross-review R-009.
+        let wasTrial = trial != nil && state.trialOut == trial
+        if wasTrial { state.trialOut = nil }
+
         // An unknown outcome says nothing about the service's health, and taking
         // the service away here would be taking it away exactly when we most
         // need to ask it what it holds.
-        if failure.requiresReconciliation { return currentVerdict(for: provider) }
+        if failure.requiresReconciliation {
+            health[provider] = state
+            return currentVerdict(for: provider)
+        }
         // A refused password or a rejected filename is about one request. It
         // will be just as true in ten minutes, and counting it would take a
         // whole service away from every other job because of one bad name.
         guard Self.suggestsTheServiceIsStruggling(failure) else {
+            health[provider] = state
             return currentVerdict(for: provider)
         }
 
-        var state = health[provider] ?? Health()
-        let wasTrial = state.trialIsOut
-        state.trialIsOut = false
         state.failuresInARow += 1
 
         if wasTrial {
@@ -167,6 +204,17 @@ public actor ProviderBreaker {
         }
         health[provider] = state
         return currentVerdict(for: provider)
+    }
+
+    /// Gives back a trial that was never used — because the job was cancelled,
+    /// or the caller decided not to go ahead after all.
+    ///
+    /// Without this a trial handed out and never reported on would keep the
+    /// service locked away for ever.
+    public func giveBackUnusedTrial(_ token: UUID, for provider: ProviderIdentifier) {
+        guard var state = health[provider], state.trialOut == token else { return }
+        state.trialOut = nil
+        health[provider] = state
     }
 
     /// How long a service has been left alone for, for reporting.

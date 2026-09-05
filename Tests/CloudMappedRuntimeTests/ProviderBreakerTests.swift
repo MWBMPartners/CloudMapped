@@ -123,7 +123,9 @@ final class ProviderBreakerTests: XCTestCase {
         hands.moveForward(31)
 
         let first = await breaker.verdict(for: service)
-        XCTAssertEqual(first, .tryOneToSeeIfItIsBetter)
+        guard case .tryOneToSeeIfItIsBetter = first else {
+            return XCTFail("no attempt was let through: \(first)")
+        }
 
         let second = await breaker.verdict(for: service)
         XCTAssertFalse(second.mayProceed,
@@ -135,8 +137,10 @@ final class ProviderBreakerTests: XCTestCase {
         let breaker = self.breaker(hands, failuresBeforeEasingOff: 1)
         await breaker.recordFailure(.transient(underlying: "down"), for: service)
         hands.moveForward(31)
-        _ = await breaker.verdict(for: service)      // the trial goes out
-        await breaker.recordSuccess(for: service)
+        guard case let .tryOneToSeeIfItIsBetter(token) = await breaker.verdict(for: service) else {
+            return XCTFail("no attempt was let through")
+        }
+        await breaker.recordSuccess(for: service, trial: token)
 
         let verdict = await breaker.verdict(for: service)
         XCTAssertEqual(verdict, .goAhead)
@@ -165,8 +169,11 @@ final class ProviderBreakerTests: XCTestCase {
 
             hands.moveForward(wait + 1)
             let verdict = await breaker.verdict(for: service)
-            XCTAssertEqual(verdict, .tryOneToSeeIfItIsBetter, "round \(round)")
-            await breaker.recordFailure(.transient(underlying: "still down"), for: service)
+            guard case let .tryOneToSeeIfItIsBetter(token) = verdict else {
+                return XCTFail("round \(round): no attempt was let through: \(verdict)")
+            }
+            await breaker.recordFailure(.transient(underlying: "still down"), for: service,
+                                        trial: token)
         }
         XCTAssertEqual(previousWait, 600.0, "the wait never reached its ceiling")
     }
@@ -194,5 +201,89 @@ final class ProviderBreakerTests: XCTestCase {
         }
         XCTAssertGreaterThan(when, hands.reading)
         XCTAssertFalse(why.isEmpty, "turned away without saying why")
+    }
+
+    // MARK: - R-009
+
+    /// One badly-named file during a trial must not lock a service away for
+    /// ever. Failures that say nothing about the service's health still END the
+    /// trial — otherwise the slot is never given back and every future job is
+    /// refused, even after the service has fully recovered.
+    func testATrialThatFailsForAnUnrelatedReasonDoesNotLockTheServiceAway() async {
+        for unrelated: ProviderError in [
+            .permissionDenied, .notFound("gone"), .invalidName("con"),
+            .indeterminate(detail: "no answer"),
+        ] {
+            let hands = Hands()
+            let breaker = self.breaker(hands, failuresBeforeEasingOff: 1)
+            await breaker.recordFailure(.transient(underlying: "down"), for: service)
+            hands.moveForward(31)
+            guard case let .tryOneToSeeIfItIsBetter(token) = await breaker.verdict(for: service) else {
+                return XCTFail("no attempt was let through")
+            }
+            await breaker.recordFailure(unrelated, for: service, trial: token)
+
+            // The service has recovered; the next job must get through.
+            await breaker.recordSuccess(for: service)
+            let verdict = await breaker.verdict(for: service)
+            XCTAssertEqual(verdict, .goAhead,
+                           "\(unrelated) during a trial locked the service away for ever")
+        }
+    }
+
+    /// A failure from a job that is NOT the trial must not clear the trial's
+    /// slot. Otherwise one job is still running while a second is let through as
+    /// though it were the only one.
+    func testAnUnrelatedJobsFailureDoesNotReleaseTheTrialSlot() async {
+        let hands = Hands()
+        let breaker = self.breaker(hands, failuresBeforeEasingOff: 1)
+        await breaker.recordFailure(.transient(underlying: "down"), for: service)
+        hands.moveForward(31)
+        guard case .tryOneToSeeIfItIsBetter = await breaker.verdict(for: service) else {
+            return XCTFail("no attempt was let through")
+        }
+
+        // An older job, admitted before the service was eased off, reports back.
+        await breaker.recordFailure(.transient(underlying: "an older request"), for: service)
+
+        hands.moveForward(1000)
+        let verdict = await breaker.verdict(for: service)
+        if case .tryOneToSeeIfItIsBetter = verdict {
+            XCTFail("a second attempt was let through while the first was still out")
+        }
+    }
+
+    /// A trial handed out and never used must be given back, or the service
+    /// stays locked away for ever.
+    func testAnUnusedTrialCanBeGivenBack() async {
+        let hands = Hands()
+        let breaker = self.breaker(hands, failuresBeforeEasingOff: 1)
+        await breaker.recordFailure(.transient(underlying: "down"), for: service)
+        hands.moveForward(31)
+        guard case let .tryOneToSeeIfItIsBetter(token) = await breaker.verdict(for: service) else {
+            return XCTFail("no attempt was let through")
+        }
+
+        await breaker.giveBackUnusedTrial(token, for: service)
+        guard case .tryOneToSeeIfItIsBetter = await breaker.verdict(for: service) else {
+            return XCTFail("the unused attempt was never given back")
+        }
+    }
+
+    /// Being told to come back at a time that has already passed means "come
+    /// back immediately", which is the opposite of what was meant.
+    func testTheTimeToComeBackIsAlwaysInTheFuture() async {
+        let hands = Hands()
+        let breaker = self.breaker(hands, failuresBeforeEasingOff: 1)
+        await breaker.recordFailure(.transient(underlying: "down"), for: service)
+        hands.moveForward(31)
+        _ = await breaker.verdict(for: service)      // the trial goes out
+        hands.moveForward(5000)                      // a long time passes
+
+        guard case let .waitUntil(when, _) = await breaker.verdict(for: service) else {
+            return XCTFail("a second attempt was let through")
+        }
+        XCTAssertGreaterThan(when, hands.reading,
+                             "told to come back at a moment that has already passed")
     }
 }

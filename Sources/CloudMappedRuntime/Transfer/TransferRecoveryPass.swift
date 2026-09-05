@@ -125,6 +125,25 @@ public struct TransferRecoveryPass: Sendable {
                 job: transfer.job, outcome: .recordUnreadable("could not take it on: \(error)"))
         }
 
+        // A DOWNLOAD IS NOT RESOLVED FROM THE FAR END.
+        //
+        // Reconciliation asks the destination what it holds, which is the right
+        // question for an upload and the wrong one for a download: the file at
+        // the far end is untouched and matches perfectly, so the job would be
+        // recorded as finished while the local copy is half-written. The list
+        // does not record where that local copy is, so there is nothing here to
+        // check it against either. Cross-review R-009.
+        //
+        // The ordinary download entry point resumes correctly when it is run
+        // again, so the honest thing is to leave it ready for that and claim
+        // nothing.
+        guard transfer.operation != .download else {
+            try? await register.setState(.retryableFailure, for: transfer.job)
+            try? await leases.release(claim)
+            return RecoveredTransfer(
+                job: transfer.job, outcome: .readyToTryAgain(risk: .repeatingIsHarmless))
+        }
+
         let journal: JobJournal
         do {
             journal = try openJournal(transfer.job, transfer.journalPath)
@@ -140,8 +159,6 @@ public struct TransferRecoveryPass: Sendable {
             try? await leases.release(claim)
             return RecoveredTransfer(job: transfer.job, outcome: .recordUnreadable("\(error)"))
         }
-        defer { Task { await journal.close() } }
-
         guard let destination = transfer.expectedDestination else {
             let why = "the list does not say where this file was going, so there is nothing "
                 + "to ask the destination about"
@@ -165,9 +182,11 @@ public struct TransferRecoveryPass: Sendable {
 
         // Confirm we still hold the job. Reading a record and reaching a service
         // both take time, and a job can be taken over in between.
+        var held = claim
         do {
-            _ = try await leases.confirmStillOurs(claim)
+            held = try await leases.confirmStillOurs(claim)
         } catch {
+            await journal.close()
             return RecoveredTransfer(job: transfer.job, outcome: .somebodyElseHasIt)
         }
 
@@ -197,20 +216,46 @@ public struct TransferRecoveryPass: Sendable {
                 job: job, journal: journal, expected: destination,
                 precondition: precondition, using: provider)
 
+            // ASKING THE FAR END TAKES TIME, AND A JOB CAN BE TAKEN OVER WHILE
+            // IT DOES. Confirming ownership again before writing anything down
+            // is what stops two processes recording competing conclusions about
+            // the same job. Cross-review R-009.
+            do {
+                _ = try await leases.confirmStillOurs(held)
+            } catch {
+                await journal.close()
+                return RecoveredTransfer(job: transfer.job, outcome: .somebodyElseHasIt)
+            }
+
             if let why = outcome.setAsideBecause {
-                return await handOver(transfer, claim: claim, because: why)
+                await journal.close()
+                return await handOver(transfer, claim: held, because: why)
             }
-            if outcome.finalState == .committed {
-                try? await register.setState(.committed, for: transfer.job)
-                try? await leases.release(claim)
-                return RecoveredTransfer(job: transfer.job, outcome: .finished)
+
+            // The state is written down BEFORE saying what happened, and a
+            // failure to write it is reported rather than swallowed. Reporting
+            // a job as finished while the list still says otherwise means the
+            // next startup picks it up again — and the two records disagreeing
+            // is exactly the drift that makes an incident unexplainable.
+            let settled: TransferState = outcome.finalState
+            do {
+                try await register.setState(settled, for: transfer.job)
+            } catch {
+                await journal.close()
+                try? await leases.release(held)
+                return RecoveredTransfer(job: transfer.job, outcome: .recordUnreadable(
+                    "the job was resolved as \(settled.rawValue) but that could not be written "
+                    + "down (\(error)), so the two records now disagree"))
             }
-            try? await register.setState(outcome.finalState, for: transfer.job)
-            try? await leases.release(claim)
-            return RecoveredTransfer(
-                job: transfer.job, outcome: .readyToTryAgain(risk: outcome.resendRisk))
+            await journal.close()
+            try? await leases.release(held)
+            return settled == .committed
+                ? RecoveredTransfer(job: transfer.job, outcome: .finished)
+                : RecoveredTransfer(job: transfer.job,
+                                    outcome: .readyToTryAgain(risk: outcome.resendRisk))
         } catch {
-            return await handOver(transfer, claim: claim, because: "\(error)")
+            await journal.close()
+            return await handOver(transfer, claim: held, because: "\(error)")
         }
     }
 
@@ -224,7 +269,17 @@ public struct TransferRecoveryPass: Sendable {
     private func handOver(
         _ transfer: RegisteredTransfer, claim: JobClaim, because why: String
     ) async -> RecoveredTransfer {
-        try? await register.setAside(transfer.job, because: why)
+        do {
+            try await register.setAside(transfer.job, because: why)
+        } catch {
+            // Saying a job needs a person while the durable record still has it
+            // queued for automatic recovery means the next startup picks it up
+            // again and nobody is ever told. Reported honestly instead.
+            try? await leases.release(claim)
+            return RecoveredTransfer(job: transfer.job, outcome: .recordUnreadable(
+                "this job needs a person (\(why)) but that could not be written down "
+                + "(\(error)), so nothing will remember to ask"))
+        }
         try? await leases.release(claim)
         return RecoveredTransfer(job: transfer.job, outcome: .needsAPerson(why))
     }

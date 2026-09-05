@@ -42,6 +42,7 @@ public enum CloudMappedSchema {
         Migration(id: 2, name: "one owner at a time for each transfer"),
         Migration(id: 3, name: "enough about a transfer to pick it up again"),
         Migration(id: 4, name: "setting a transfer aside for a person"),
+        Migration(id: 5, name: "what runs next, and when"),
     ])
 
     /// The version a fresh build produces.
@@ -62,6 +63,7 @@ public enum CloudMappedSchema {
             case 2: try applySecondStep(to: db)
             case 3: try applyThirdStep(to: db)
             case 4: try applyFourthStep(to: db)
+            case 5: try applyFifthStep(to: db)
             default:
                 // A step in the ledger with no code behind it would advance the
                 // version and change nothing, so the database would claim a
@@ -70,6 +72,29 @@ public enum CloudMappedSchema {
                     "step \(step.id) (\(step.name)) is listed but has no instructions")
             }
         }
+    }
+
+    /// Step 5: what runs next, and when.
+    ///
+    /// Until now nothing decided the order of anything. There was machinery to
+    /// carry out one job safely once something had chosen it, and nothing to do
+    /// the choosing — so a save the user is waiting for would have queued behind
+    /// a housekeeping sweep purely because the sweep was created first.
+    ///
+    /// The "not before" time is what makes trying again durable. Without it, a
+    /// job told to wait thirty seconds forgets that the moment the app closes,
+    /// and comes back immediately on the next start — hammering a service that
+    /// had just asked to be left alone.
+    private static func applyFifthStep(to db: SQLiteStore) throws {
+        try db.execute("ALTER TABLE transfers ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal';")
+        try db.execute("ALTER TABLE transfers ADD COLUMN not_before INTEGER;")
+        try db.execute("ALTER TABLE transfers ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;")
+        // The queue's own question — "what should run next?" — asked constantly,
+        // so it should not mean reading every transfer ever recorded.
+        try db.execute("""
+            CREATE INDEX transfers_runnable
+                ON transfers (set_aside_at, state, not_before, priority, created_at);
+            """)
     }
 
     /// Step 4: setting a transfer aside for a person.

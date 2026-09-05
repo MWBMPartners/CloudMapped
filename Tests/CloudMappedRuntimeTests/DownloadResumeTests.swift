@@ -163,11 +163,16 @@ final class DownloadResumeTests: XCTestCase {
     }
 
     /// A file already fully fetched is not fetched again — only checked.
-    func testAnAlreadyCompleteDownloadIsOnlyChecked() async throws {
-        let provider = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+    ///
+    /// The fetches are COUNTED. The earlier version of this test asserted
+    /// success and nothing else, so fetching the whole file all over again would
+    /// have passed it. Cross-review R-009.
+    func testAnAlreadyCompleteDownloadIsOnlyCheckedAndNotFetchedAgain() async throws {
+        let inner = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
         let payload = Data((0..<500).map { UInt8($0 % 251) })
-        let item = try await provider.upload(InMemoryPayload(payload), name: "done.bin",
-                                             to: nil, maximumChunkBytes: 64)
+        let item = try await inner.upload(InMemoryPayload(payload), name: "done.bin",
+                                          to: nil, maximumChunkBytes: 64)
+        let provider = CountingProvider(inner: inner)
         let place = staging()
         try payload.write(to: place.url)
 
@@ -176,6 +181,30 @@ final class DownloadResumeTests: XCTestCase {
             job: job(), journal: try journal(), precondition: allowed(),
             expectedContentMarker: item.contentGeneration)
         XCTAssertTrue(outcome.succeeded)
+        let fetches = await provider.downloads
+        XCTAssertEqual(fetches, 0, "a file already fully here was fetched all over again")
+    }
+
+    /// And carrying on really does carry on: the second attempt asks only for
+    /// the part that is missing.
+    func testCarryingOnAsksOnlyForThePartThatIsMissing() async throws {
+        let inner = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+        let payload = Data((0..<4000).map { UInt8($0 % 251) })
+        let item = try await inner.upload(InMemoryPayload(payload), name: "big.bin",
+                                          to: nil, maximumChunkBytes: 512)
+        let provider = CountingProvider(inner: inner)
+        let place = staging()
+        try payload.prefix(1500).write(to: place.url)
+
+        _ = try await engine().download(
+            item.remoteID, into: place, using: provider,
+            job: job(), journal: try journal(), precondition: allowed(),
+            expectedContentMarker: item.contentGeneration)
+
+        let asked = await provider.lastRange
+        XCTAssertEqual(asked?.lowerBound, 1500, "the whole file was fetched again")
+        let bytes = await provider.bytesServed
+        XCTAssertEqual(bytes, 2500, "more than the missing part was fetched")
     }
 
     // MARK: - Checking what arrived
@@ -270,6 +299,246 @@ final class DownloadResumeTests: XCTestCase {
     func testThrowingAwayAThingThatIsNotThereIsNotAnError() throws {
         XCTAssertNoThrow(try staging("never-existed.bin").discardBecauseItIsProvenUseless())
     }
+
+    // MARK: - R-009: only carry on when the result can be proven
+
+    /// Without a fingerprint there is no way to tell a correctly resumed file
+    /// from one with a hole in it, so carrying on is not allowed and the file is
+    /// fetched afresh.
+    func testWithoutAFingerprintTheFileIsFetchedAfreshRatherThanResumed() async throws {
+        let provider = NoFingerprintProvider(contents: Data(repeating: 0xCD, count: 2000))
+        let place = staging()
+        // A part-finished copy that is WRONG, as a torn write would leave.
+        try Data(repeating: 0x00, count: 800).write(to: place.url)
+
+        let outcome = try await engine().download(
+            "thing", into: place, using: provider,
+            job: job(.basic), journal: try journal(), precondition: allowed(),
+            expectedContentMarker: Generation("v1"))
+
+        XCTAssertTrue(outcome.succeeded)
+        XCTAssertEqual(try Data(contentsOf: place.url), Data(repeating: 0xCD, count: 2000),
+                       "a part-finished file with a hole in it was carried on from")
+    }
+
+    /// A service that will not say how big a file is cannot be asked for "the
+    /// part we are missing", so carrying on would append the whole file to what
+    /// we already had.
+    func testAServiceThatWillNotSayHowBigTheFileIsStartsAgain() async throws {
+        let provider = NoSizeProvider(contents: Data(repeating: 0x7F, count: 1200))
+        let place = staging()
+        try Data(repeating: 0x7F, count: 400).write(to: place.url)
+
+        let outcome = try await engine().download(
+            "thing", into: place, using: provider,
+            job: job(.basic), journal: try journal(), precondition: allowed(),
+            expectedContentMarker: Generation("v1"))
+
+        XCTAssertTrue(outcome.succeeded)
+        XCTAssertEqual(try Data(contentsOf: place.url).count, 1200,
+                       "the whole file was appended to what was already there")
+    }
+
+    /// A result proven wrong must be thrown away, or every future attempt takes
+    /// the "already fully fetched" path, checks the same wrong bytes and fails
+    /// identically — a retry that can never repair anything.
+    func testAResultProvenWrongIsThrownAwaySoTheNextAttemptStartsClean() async throws {
+        let provider = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+        let payload = Data((0..<3000).map { UInt8($0 % 251) })
+        let item = try await provider.upload(InMemoryPayload(payload), name: "holed.bin",
+                                             to: nil, maximumChunkBytes: 512)
+        let place = staging()
+        try Data(repeating: 0, count: 3000).write(to: place.url)   // right length, wrong bytes
+
+        do {
+            _ = try await engine().download(
+                item.remoteID, into: place, using: provider,
+                job: job(), journal: try journal(), precondition: allowed(),
+                expectedContentMarker: item.contentGeneration)
+            XCTFail("wrong bytes were accepted")
+        } catch {}
+
+        XCTAssertEqual(try place.bytesAlreadyHere(), 0,
+                       "the proven-wrong copy was kept, so every retry would fail identically")
+    }
+
+    // MARK: - R-009: a download must not damage an existing file
+
+    /// A shortcut pointing at the user's document must not be written through.
+    func testAShortcutPointingAtSomebodyElsesFileIsRefused() async throws {
+        let theirs = folder.appendingPathComponent("their-document.txt")
+        try Data("something they care about".utf8).write(to: theirs)
+        let sneaky = folder.appendingPathComponent("staging.part")
+        try FileManager.default.createSymbolicLink(at: sneaky, withDestinationURL: theirs)
+
+        let place = StagingFile(url: sneaky)
+        XCTAssertFalse(place.isSafeToUse())
+        do {
+            _ = try await place.append(ByteChunks.of(Data([1, 2, 3]), inPiecesOfAtMost: 2))
+            XCTFail("wrote through a shortcut")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: theirs), Data("something they care about".utf8))
+    }
+
+    /// The same file under two names is the same file. Writing to one writes to
+    /// both, and there is no shortcut to notice.
+    func testTheSameFileUnderTwoNamesIsRefused() async throws {
+        let theirs = folder.appendingPathComponent("original.txt")
+        try Data("their work".utf8).write(to: theirs)
+        let secondName = folder.appendingPathComponent("staging.part")
+        try FileManager.default.linkItem(at: theirs, to: secondName)
+
+        let place = StagingFile(url: secondName)
+        XCTAssertFalse(place.isSafeToUse())
+        do {
+            _ = try await place.append(ByteChunks.of(Data([1, 2, 3]), inPiecesOfAtMost: 2))
+            XCTFail("wrote to a file that is also somebody else's")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: theirs), Data("their work".utf8))
+    }
+
+    /// Throwing away a folder would take everything inside it.
+    func testAFolderIsNeverThrownAway() throws {
+        let asFolder = folder.appendingPathComponent("staging.part")
+        try FileManager.default.createDirectory(at: asFolder, withIntermediateDirectories: true)
+        try Data("inside".utf8).write(to: asFolder.appendingPathComponent("something.txt"))
+
+        let place = StagingFile(url: asFolder)
+        XCTAssertThrowsError(try place.discardBecauseItIsProvenUseless())
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: asFolder.appendingPathComponent("something.txt").path),
+            "a folder and its contents were removed")
+    }
+
+    /// Two downloads writing to one place each move to the end and then both
+    /// write from there, so one silently overwrites the other and the result is
+    /// the right length and a mixture of two files.
+    func testTwoDownloadsCannotWriteToOnePlaceAtOnce() async throws {
+        let place = staging("shared.part")
+        let slow = ByteChunks {
+            let box = SlowSource()
+            return { try await box.next() }
+        }
+        async let first: Int64 = place.append(slow)
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        do {
+            _ = try await place.append(ByteChunks.of(Data([9, 9]), inPiecesOfAtMost: 1))
+            XCTFail("two downloads wrote to one place at once")
+        } catch {}
+        _ = try? await first
+    }
+}
+
+/// Hands out a few pieces slowly, so a second writer can try to get in.
+private actor SlowSource {
+    private var remaining = 3
+    func next() async throws -> Data? {
+        guard remaining > 0 else { return nil }
+        remaining -= 1
+        try await Task.sleep(nanoseconds: 30_000_000)
+        return Data([1])
+    }
+}
+
+/// Counts what was actually asked for.
+private actor CountingProvider: StorageProvider {
+    nonisolated let manifest: ProviderManifest
+    private let inner: MockProvider
+    private(set) var downloads = 0
+    private(set) var lastRange: ByteRange?
+    private(set) var bytesServed: Int64 = 0
+
+    init(inner: MockProvider) {
+        self.manifest = MockProvider.fullyCapableManifest(id: "counting")
+        self.inner = inner
+    }
+
+    func describe(_ i: RemoteItemID) async throws -> RemoteItem? { try await inner.describe(i) }
+    func download(_ i: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
+        downloads += 1
+        lastRange = range
+        let stream = try await inner.download(i, range: range)
+        bytesServed += stream.servedRange?.count ?? (stream.totalBytes ?? 0)
+        return stream
+    }
+    func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
+        try await inner.listContainer(c, pageToken: pageToken)
+    }
+    func upload(_ s: any PayloadSource, name: String, to c: RemoteItemID?,
+                maximumChunkBytes: Int) async throws -> RemoteItem {
+        try await inner.upload(s, name: name, to: c, maximumChunkBytes: maximumChunkBytes)
+    }
+    func rename(_ i: RemoteItemID, to n: String) async throws -> RemoteItem {
+        try await inner.rename(i, to: n)
+    }
+    func delete(_ i: RemoteItemID) async throws { try await inner.delete(i) }
+    func createContainer(named n: String, in p: RemoteItemID?) async throws -> RemoteItem {
+        try await inner.createContainer(named: n, in: p)
+    }
+    func quota() async throws -> ProviderQuota { try await inner.quota() }
+}
+
+/// Reports no fingerprint at all, so there is no way to prove a resumed result.
+private struct NoFingerprintProvider: StorageProvider {
+    let manifest = MockProvider.fullyCapableManifest(id: "nofingerprint")
+    let contents: Data
+
+    func describe(_ i: RemoteItemID) async throws -> RemoteItem? {
+        RemoteItem(id: UUID(), provider: "nofingerprint", connection: UUID(), remoteID: i,
+                   kind: .file, name: "x", sizeInBytes: Int64(contents.count),
+                   contentGeneration: Generation("v1"), remoteChecksum: nil)
+    }
+    func download(_ i: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
+        PayloadStream(totalBytes: Int64(contents.count), servedRange: range,
+                      bytes: ByteChunks.of(contents, inPiecesOfAtMost: 256))
+    }
+    func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
+        ItemPage(items: [])
+    }
+    func upload(_ s: any PayloadSource, name: String, to c: RemoteItemID?,
+                maximumChunkBytes: Int) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.upload)
+    }
+    func rename(_ i: RemoteItemID, to n: String) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.rename)
+    }
+    func delete(_ i: RemoteItemID) async throws { throw ProviderError.unsupportedOperation(.delete) }
+    func createContainer(named n: String, in p: RemoteItemID?) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.containers)
+    }
+    func quota() async throws -> ProviderQuota { throw ProviderError.unsupportedOperation(.quota) }
+}
+
+/// Will not say how big a file is.
+private struct NoSizeProvider: StorageProvider {
+    let manifest = MockProvider.fullyCapableManifest(id: "nosize")
+    let contents: Data
+
+    func describe(_ i: RemoteItemID) async throws -> RemoteItem? {
+        RemoteItem(id: UUID(), provider: "nosize", connection: UUID(), remoteID: i,
+                   kind: .file, name: "x", sizeInBytes: nil,
+                   contentGeneration: Generation("v1"), remoteChecksum: nil)
+    }
+    func download(_ i: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
+        PayloadStream(totalBytes: nil, servedRange: nil,
+                      bytes: ByteChunks.of(contents, inPiecesOfAtMost: 256))
+    }
+    func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
+        ItemPage(items: [])
+    }
+    func upload(_ s: any PayloadSource, name: String, to c: RemoteItemID?,
+                maximumChunkBytes: Int) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.upload)
+    }
+    func rename(_ i: RemoteItemID, to n: String) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.rename)
+    }
+    func delete(_ i: RemoteItemID) async throws { throw ProviderError.unsupportedOperation(.delete) }
+    func createContainer(named n: String, in p: RemoteItemID?) async throws -> RemoteItem {
+        throw ProviderError.unsupportedOperation(.containers)
+    }
+    func quota() async throws -> ProviderQuota { throw ProviderError.unsupportedOperation(.quota) }
 }
 
 /// Sends a different part of the file from the one asked for.

@@ -89,15 +89,20 @@ public struct RetryPolicy: Sendable {
     /// For a fault that looks temporary: a dropped connection, a timeout, a
     /// server having a bad minute.
     public let whenSomethingWentWrongBriefly: RetryBudget
+    /// Beyond this, a service asking us to wait is really telling us it cannot
+    /// serve us. Waiting is no longer the right answer; saying so is.
+    public let longestWorthWaiting: Duration
 
     public init(
         whenGoingTooFast: RetryBudget = RetryBudget(
             maximumAttempts: 8, firstWait: .seconds(1), longestWait: .seconds(120)),
         whenSomethingWentWrongBriefly: RetryBudget = RetryBudget(
-            maximumAttempts: 5, firstWait: .milliseconds(500), longestWait: .seconds(30))
+            maximumAttempts: 5, firstWait: .milliseconds(500), longestWait: .seconds(30)),
+        longestWorthWaiting: Duration = .seconds(24 * 60 * 60)
     ) {
         self.whenGoingTooFast = whenGoingTooFast
         self.whenSomethingWentWrongBriefly = whenSomethingWentWrongBriefly
+        self.longestWorthWaiting = longestWorthWaiting
     }
 
     /// Decides what to do after one failure.
@@ -147,15 +152,29 @@ public struct RetryPolicy: Sendable {
                 + "problem.")
         }
 
-        // THE SERVICE'S OWN GUIDANCE WINS.
+        // THE SERVICE'S OWN GUIDANCE WINS, AND IS NOT SHORTENED.
         //
-        // When a service says how long to wait, waiting less is not clever — it
-        // is ignoring the one piece of information that would actually help, and
-        // it makes a busy service busier. Waiting longer than asked is fine and
-        // is what the ceiling does.
+        // An earlier version capped it at our own ceiling, so a service asking
+        // for 9,999 seconds was asked again after 120 — which is not a
+        // compromise, it is ignoring the instruction and then wondering why the
+        // refusals continue. Worse, the repeated refusals used up the attempt
+        // budget, so the transfer gave up before the service had even said it
+        // was ready. Cross-review R-009.
+        //
+        // Waiting is durable now, so a long wait costs nothing: it is written
+        // down with the job and survives the app closing.
         let wait: Duration
         if let guidance {
-            wait = Swift.min(guidance, budget.longestWait)
+            guard guidance <= longestWorthWaiting else {
+                // A service asking for more than a day is not asking us to wait.
+                // It is telling us it cannot serve us, and somebody should be
+                // told that rather than left wondering why nothing happens.
+                return .stopAndExplain(
+                    "the service asked to be left alone for \(guidance), which is longer than "
+                    + "waiting is sensible. That is not a busy moment; it is the service saying "
+                    + "it cannot help at present.")
+            }
+            wait = guidance
         } else {
             wait = Self.spreadOut(
                 Self.growing(budget.firstWait, attemptsAlready: attemptsAlready,

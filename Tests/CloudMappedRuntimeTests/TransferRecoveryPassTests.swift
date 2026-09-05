@@ -352,4 +352,62 @@ final class TransferRecoveryPassTests: XCTestCase {
         }
         _ = job
     }
+
+    // MARK: - R-009
+
+    /// A download must NOT be resolved by asking the far end. The file there is
+    /// untouched and matches perfectly, so the job would be recorded as finished
+    /// while the local copy is half-written — and the list does not record where
+    /// that local copy is, so there is nothing to check it against either.
+    func testADownloadIsNotMarkedFinishedByLookingAtTheFarEnd() async throws {
+        let provider = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+        let item = try await provider.upload(InMemoryPayload("the whole file"), name: "wanted.txt",
+                                             to: nil, maximumChunkBytes: 64)
+        let id = UUID()
+        let path = journalURL(id)
+        try await register.record(
+            job: id, connection: account, state: .transferring, journalPath: path.path, at: when,
+            operation: .download, targetIdentifier: item.remoteID,
+            sourceSizeBytes: item.sizeInBytes, sourceChecksum: item.remoteChecksum,
+            verification: .strong)
+
+        let results = try await makePass(provider).run()
+        XCTAssertEqual(results.count, 1)
+        guard case .readyToTryAgain = results[0].outcome else {
+            return XCTFail("a half-finished download was recorded as done: \(results[0].outcome)")
+        }
+    }
+
+    /// A job taken over while the sweep was busy asking the far end must not
+    /// have conclusions written about it by the process that lost it.
+    func testAJobTakenOverWhileWeWereAskingIsLeftToItsNewOwner() async throws {
+        let provider = MockProvider(manifest: MockProvider.fullyCapableManifest(id: "mock"))
+        let job = try await interruptedJob(named: "contested.txt", contents: "here", on: provider)
+
+        // A pass whose "reach the service" step is where the job gets taken.
+        let instant = when
+        let ourLeases = JobLeases(store: store, ownerKind: .backgroundService, clock: { instant })
+        let store = self.store!
+        let pass = TransferRecoveryPass(
+            register: register, leases: ourLeases,
+            engine: TransferEngine(process: .backgroundService, clock: { instant }),
+            openJournal: { id, path in
+                try JobJournal(job: id, store: AppendOnlyJournalStore(url: URL(fileURLWithPath: path)),
+                               process: .backgroundService, clock: { instant })
+            },
+            providerFor: { _ in
+                // Somebody else takes the job while we are reaching the service.
+                let thief = JobLeases(store: store, ownerKind: .sessionAgent,
+                                      clock: { instant.addingTimeInterval(1_000_000) })
+                _ = try await thief.claim(job, for: 3600)
+                return provider
+            })
+
+        let results = try await pass.run()
+        XCTAssertEqual(results.count, 1)
+        guard case .somebodyElseHasIt = results[0].outcome else {
+            return XCTFail("we carried on with a job that had been taken from us: "
+                           + "\(results[0].outcome)")
+        }
+    }
 }
