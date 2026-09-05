@@ -87,8 +87,27 @@ public struct CapabilityDecision: Sendable, Hashable {
         self.verdicts = verdicts.sorted { $0.layer < $1.layer }
     }
 
-    /// Permitted only when every layer resolved to allow.
-    public var isAllowed: Bool { verdicts.allSatisfy { $0.resolved == .allow } }
+    /// Whether exactly one verdict is present for each of §36's four layers.
+    ///
+    /// An incomplete decision is not a partial answer — it is a broken one, and
+    /// it must never read as permission. Cross-review R-003 found that
+    /// `allSatisfy` over an EMPTY verdict list returns `true`, so a decision
+    /// built with no layers at all reported `isAllowed == true`. That is the
+    /// worst possible default for a control that decides whether a user can
+    /// reach their own files, and it is now impossible: completeness is a
+    /// precondition of permission, not an assumption.
+    public var isComplete: Bool {
+        let present = verdicts.map(\.layer)
+        return Set(present).count == CapabilityLayer.allCases.count
+            && present.count == CapabilityLayer.allCases.count
+    }
+
+    /// Permitted only when the decision is COMPLETE and every layer allowed.
+    ///
+    /// Note the ordering: completeness first. Missing layers deny.
+    public var isAllowed: Bool {
+        isComplete && verdicts.allSatisfy { $0.resolved == .allow }
+    }
 
     /// Every layer that refused — plural on purpose. More than one layer can
     /// deny, and a user told only the first reason will fix it and still be
@@ -118,16 +137,46 @@ public enum EffectiveCapability {
         userEntitlement: some CapabilitySource,
         remotePolicy: some CapabilitySource
     ) -> CapabilityDecision {
-        let sources: [any CapabilitySource] = [provider, platform, userEntitlement, remotePolicy]
+        let slots: [(expected: CapabilityLayer, source: any CapabilitySource)] = [
+            (.provider, provider),
+            (.platform, platform),
+            (.userEntitlement, userEntitlement),
+            (.remotePolicy, remotePolicy)
+        ]
 
-        let verdicts = sources.map { source -> LayerVerdict in
-            let raw = source.answer(for: name)
+        let verdicts = slots.map { slot -> LayerVerdict in
+            // A source must speak for the layer whose slot it occupies. Passing
+            // the same permissive source four times, or crossing two slots,
+            // would otherwise produce a decision that looks complete while no
+            // real authority ever evaluated the capability — found by
+            // cross-review R-003. Fail CLOSED and loudly rather than trusting
+            // the caller.
+            guard slot.source.layer == slot.expected else {
+                assertionFailure(
+                    "CapabilitySource for \(slot.source.layer) was passed in the \(slot.expected) slot. "
+                    + "Each of §36's four layers needs its own authority."
+                )
+                return LayerVerdict(layer: slot.expected, raw: .unknown, resolved: .deny)
+            }
+
+            let raw = slot.source.answer(for: name)
             let resolved: ResolvedAnswer = switch raw {
             case .allow: .allow
             case .deny: .deny
-            case .unknown: source.resolveUnknown(for: name)
+            case .unknown: slot.source.resolveUnknown(for: name)
             }
-            return LayerVerdict(layer: source.layer, raw: raw, resolved: resolved)
+
+            // "Unknown never widens" is a contract on each layer. For the two
+            // layers whose resolution rule is fixed by
+            // docs/CAPABILITY_MODEL.md §3.2 as an unconditional DENY — provider
+            // and platform, both knowable without I/O — enforce it centrally so
+            // a source cannot widen its own unknown into an allow.
+            let enforced: ResolvedAnswer =
+                (raw == .unknown && (slot.expected == .provider || slot.expected == .platform))
+                ? .deny
+                : resolved
+
+            return LayerVerdict(layer: slot.expected, raw: raw, resolved: enforced)
         }
 
         return CapabilityDecision(name: name, verdicts: verdicts)

@@ -83,11 +83,18 @@ final class ProviderCapabilitySourceTests: XCTestCase {
     /// The provider layer must NOT veto capabilities it does not adjudicate.
     /// A provider that denied `feature.*` would switch off every runtime
     /// feature, since one denial denies the whole intersection.
-    func testProviderDoesNotVetoFeatureNamesOrOtherProviders() {
+    func testProviderDoesNotVetoFeatureNames() {
         let s = source(uploadOnly)
         XCTAssertEqual(s.answer(for: "feature.encryptedDestination"), .allow)
         XCTAssertEqual(s.answer(for: "feature.backgroundContinuation"), .allow)
-        XCTAssertEqual(s.answer(for: "provider.s3.upload"), .allow)
+    }
+
+    /// An earlier version of this test asserted that a mismatched `provider.*`
+    /// name also abstained as `.allow`. Cross-review R-003 showed that was
+    /// dangerous — it silently removed the provider veto — so the behaviour and
+    /// this test were both corrected. A mismatched provider fails CLOSED.
+    func testProviderFailsClosedOnAnotherProvidersName() {
+        XCTAssertEqual(source(uploadOnly).answer(for: "provider.s3.upload"), .unknown)
     }
 
     /// A well-formed prefix with an operation outside §35's closed set is a bug

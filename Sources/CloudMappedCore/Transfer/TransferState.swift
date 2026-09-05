@@ -117,8 +117,21 @@ public extension TransferState {
     /// must never assume, and must never simply retry (§66).
     var mayHaveOutstandingProviderEffect: Bool {
         switch self {
-        case .transferring, .finalising, .committing, .retryableFailure: true
-        default: false
+        // `paused` is included because pausing does not close anything. A
+        // transfer paused mid-multipart still owns an open provider session and
+        // possibly a partial object, and `transferring -> paused` is a legal
+        // transition — so treating `paused` as clean would let recovery skip
+        // reconciliation for a job that has real state at the provider.
+        // Cross-review R-003 caught this.
+        //
+        // This property is a conservative approximation over the CURRENT state.
+        // The durable fix is to record outstanding effects in the journal
+        // itself, so a transition can never erase the knowledge that a session
+        // is open; that belongs with the journal implementation, not here.
+        case .transferring, .finalising, .committing, .retryableFailure, .paused: true
+        case .queued, .validating, .waitingForPolicy, .waitingForNetwork,
+             .waitingForSourceStability, .verifying, .committed,
+             .terminalFailure, .cancelled: false
         }
     }
 

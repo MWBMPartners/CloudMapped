@@ -118,16 +118,27 @@ public struct ProviderQuota: Sendable, Hashable {
     public let usedBytes: Int64?
     public let totalBytes: Int64?
 
+    /// Negative inputs are clamped to zero rather than accepted.
+    ///
+    /// A byte count is untrusted input: it comes from a provider response
+    /// (§160). Cross-review R-003 found that `ProviderQuota(usedBytes: -1,
+    /// totalBytes: .max)` TRAPPED on overflow inside `availableBytes` — a
+    /// hostile or merely buggy provider could crash the process by reporting a
+    /// negative figure.
     public init(usedBytes: Int64?, totalBytes: Int64?) {
-        self.usedBytes = usedBytes
-        self.totalBytes = totalBytes
+        self.usedBytes = usedBytes.map { Swift.max(0, $0) }
+        self.totalBytes = totalBytes.map { Swift.max(0, $0) }
     }
 
     /// Remaining space, when both figures are known. `nil` is normal — many
     /// providers report neither, and §38's conservative fallback applies.
+    ///
+    /// Uses checked arithmetic and saturates rather than trapping: a provider
+    /// reporting nonsense must never be able to halt CloudMapped.
     public var availableBytes: Int64? {
         guard let used = usedBytes, let total = totalBytes else { return nil }
-        return max(0, total - used)
+        let (difference, overflowed) = total.subtractingReportingOverflow(used)
+        return overflowed ? 0 : Swift.max(0, difference)
     }
 }
 

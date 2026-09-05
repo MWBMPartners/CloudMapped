@@ -158,16 +158,23 @@ public struct ProviderCapabilitySource: CapabilitySource {
     }
 
     public func answer(for name: CapabilityName) -> CapabilityAnswer {
-        // Not this provider's jurisdiction. Abstaining as `.allow` is
-        // deliberate and is NOT a violation of "unknown never widens".
-        //
-        // That rule governs a layer that SHOULD have an opinion but could not
-        // form one — an outage, a cache miss, a module not loaded. This is a
-        // different situation: the provider layer is definitionally not the
-        // authority for `feature.encryptedDestination`, and a layer that vetoes
-        // names it does not adjudicate would deny every runtime feature outright.
-        // The layers that DO own those names still decide.
-        guard isAuthority(for: name) else { return .allow }
+        // A `feature.*` name is genuinely outside this layer's jurisdiction.
+        // Abstaining as `.allow` here is deliberate and is NOT a violation of
+        // "unknown never widens": that rule governs a layer which SHOULD have an
+        // opinion but could not form one, whereas the provider layer is
+        // definitionally not the authority for `feature.encryptedDestination`.
+        // A layer that vetoed names it does not adjudicate would switch off
+        // every runtime feature, since one denial denies the intersection.
+        if name.rawValue.hasPrefix("feature.") { return .allow }
+
+        // A `provider.*` name for a DIFFERENT provider is a different matter,
+        // and an earlier version got this dangerously wrong by also abstaining
+        // as `.allow` — found by cross-review R-003. That meant passing the
+        // wrong provider source removed the provider veto entirely, and the
+        // capability was authorised with no provider authority having evaluated
+        // it. It is now `unknown`, which resolves to DENY: a mismatched
+        // provider fails closed, not open.
+        guard isAuthority(for: name) else { return .unknown }
 
         let suffix = String(name.rawValue.dropFirst("provider.\(manifest.id.rawValue).".count))
         guard let operation = ProviderOperation(rawValue: suffix) else {
@@ -177,11 +184,13 @@ public struct ProviderCapabilitySource: CapabilitySource {
             return .unknown
         }
 
-        // §178: a provider in a read-only or retired state must not accept
-        // writes even for operations its manifest lists.
-        if !manifest.supportState.permitsWrites, operation.isWrite {
-            return .deny
-        }
+        // §178, and §2's rule that lifecycle must never strand a user's data.
+        // A retired provider serves nothing at all; a read-only or deprecated
+        // one still serves reads but accepts no writes, which is what makes a
+        // deprecation window usable for migration.
+        guard manifest.supportState.permitsReads else { return .deny }
+        if !manifest.supportState.permitsWrites, operation.isWrite { return .deny }
+
         return manifest.supports(operation) ? .allow : .deny
     }
 
