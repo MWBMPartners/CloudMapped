@@ -94,7 +94,41 @@ the test harness* as §28's parity oracle — it is a complete client, Apple-sig
 at a fixed path on a sealed read-only volume, and diffing against it is a real
 comparison where the estate offers a near-useless one.
 
-### Why seed rather than retype
+### Amended 2026-09-05: the message layer was written by hand after all
+
+**This departs from the decision recorded above, so the reasoning is recorded
+here rather than left in a commit message.**
+
+Reading Citadel's SFTP layer through before lifting it changed the answer. The
+message layer turns out to be small — a four-byte length, a one-byte kind,
+big-endian numbers, length-prefixed runs of bytes — and the whole difficulty is
+in what happens when the bytes are **wrong**.
+
+That part is exactly what an inherited implementation with no tests would not
+have got right, and it is the part CloudMapped has to own regardless. Citadel's
+own open issue #68 is a ranged read that ignores the length asked for, sitting on
+precisely the primitive `.ranges` depends on; inheriting that and then debugging
+it is not obviously cheaper than writing four hundred lines with tests attached.
+
+Two things also emerged in the writing that a lift would probably have carried
+over unexamined:
+
+- **Filenames are bytes, not text.** Version 3 says nothing about encoding.
+  Converting a name the usual way replaces what it cannot read, and since the
+  name is also the address, that asks for a file that does not exist — and two
+  different unreadable names collapse into one. The same mistake, in a different
+  costume, as the XML reader that trimmed spaces off S3 keys.
+- **A listing that runs out part-way is not a shorter listing.** Returning what
+  was read hides the rest, and a sync acting on that could decide files had been
+  deleted.
+
+What stands from the original reasoning: the probe that proved the API fits, and
+the decision not to depend on the Citadel *package*. What changes is only where
+the four hundred lines came from. The estimate of what CloudMapped ends up
+owning — three to four thousand lines — is unaffected, because owning it was
+always the point.
+
+### Why seeding was the original plan
 
 A probe was actually built: a package at Swift 6 language mode on the macOS 15
 floor, depending on Apple's package, with Citadel's SFTP client layer dropped in.

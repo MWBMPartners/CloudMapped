@@ -329,9 +329,13 @@ final class SFTPMessageTests: XCTestCase {
     func testAskingWithoutFollowingAShortcutIsADifferentMessage() {
         let following = SFTPRequest.statFollowingLinks(id: 1, path: SFTPFilename("x"))
         let notFollowing = SFTPRequest.statWithoutFollowingLinks(id: 1, path: SFTPFilename("x"))
-        XCTAssertEqual(following[4], SFTPMessageKind.statByPath.rawValue)
-        XCTAssertEqual(notFollowing[4], SFTPMessageKind.statByPathFollowingLinks.rawValue)
-        XCTAssertNotEqual(following[4], notFollowing[4])
+        // Checked against the draft's own numbers, not against the names in this
+        // codebase — a name can be wrong in exactly the way that makes the
+        // mistake invisible.
+        XCTAssertEqual(following[4], 17, "STAT, which follows a shortcut, is message 17")
+        XCTAssertEqual(notFollowing[4], 7, "LSTAT, which does not follow, is message 7")
+        XCTAssertEqual(following[4], SFTPMessageKind.statByPathFollowingShortcuts.rawValue)
+        XCTAssertEqual(notFollowing[4], SFTPMessageKind.statByPathWithoutFollowingShortcuts.rawValue)
     }
 
     // MARK: - Rubbish in
@@ -373,5 +377,104 @@ final class SFTPMessageTests: XCTestCase {
             XCTAssertNotNil(SFTPResponseReader.read(kind: kind.rawValue, body: complete),
                             "\(kind) could not be read even when complete")
         }
+    }
+
+    /// Every message number, checked against the draft rather than against the
+    /// names used here. A name can be wrong in exactly the way that makes the
+    /// mistake invisible — which is why this list is written out from the
+    /// specification and not derived from the code.
+    func testEveryMessageNumberMatchesTheDraft() {
+        let fromTheDraft: [(String, UInt8)] = [
+            ("SSH_FXP_INIT", 1), ("SSH_FXP_VERSION", 2), ("SSH_FXP_OPEN", 3),
+            ("SSH_FXP_CLOSE", 4), ("SSH_FXP_READ", 5), ("SSH_FXP_WRITE", 6),
+            ("SSH_FXP_LSTAT", 7), ("SSH_FXP_FSTAT", 8), ("SSH_FXP_SETSTAT", 9),
+            ("SSH_FXP_FSETSTAT", 10), ("SSH_FXP_OPENDIR", 11), ("SSH_FXP_READDIR", 12),
+            ("SSH_FXP_REMOVE", 13), ("SSH_FXP_MKDIR", 14), ("SSH_FXP_RMDIR", 15),
+            ("SSH_FXP_REALPATH", 16), ("SSH_FXP_STAT", 17), ("SSH_FXP_RENAME", 18),
+            ("SSH_FXP_READLINK", 19), ("SSH_FXP_SYMLINK", 20),
+            ("SSH_FXP_STATUS", 101), ("SSH_FXP_HANDLE", 102), ("SSH_FXP_DATA", 103),
+            ("SSH_FXP_NAME", 104), ("SSH_FXP_ATTRS", 105),
+            ("SSH_FXP_EXTENDED", 200), ("SSH_FXP_EXTENDED_REPLY", 201),
+        ]
+        let ours: [String: UInt8] = [
+            "SSH_FXP_INIT": SFTPMessageKind.initialise.rawValue,
+            "SSH_FXP_VERSION": SFTPMessageKind.version.rawValue,
+            "SSH_FXP_OPEN": SFTPMessageKind.openFile.rawValue,
+            "SSH_FXP_CLOSE": SFTPMessageKind.closeHandle.rawValue,
+            "SSH_FXP_READ": SFTPMessageKind.read.rawValue,
+            "SSH_FXP_WRITE": SFTPMessageKind.write.rawValue,
+            "SSH_FXP_LSTAT": SFTPMessageKind.statByPathWithoutFollowingShortcuts.rawValue,
+            "SSH_FXP_FSTAT": SFTPMessageKind.statByHandle.rawValue,
+            "SSH_FXP_SETSTAT": SFTPMessageKind.setAttributesByPath.rawValue,
+            "SSH_FXP_FSETSTAT": SFTPMessageKind.setAttributesByHandle.rawValue,
+            "SSH_FXP_OPENDIR": SFTPMessageKind.openDirectory.rawValue,
+            "SSH_FXP_READDIR": SFTPMessageKind.readDirectory.rawValue,
+            "SSH_FXP_REMOVE": SFTPMessageKind.removeFile.rawValue,
+            "SSH_FXP_MKDIR": SFTPMessageKind.makeDirectory.rawValue,
+            "SSH_FXP_RMDIR": SFTPMessageKind.removeDirectory.rawValue,
+            "SSH_FXP_REALPATH": SFTPMessageKind.resolvePath.rawValue,
+            "SSH_FXP_STAT": SFTPMessageKind.statByPathFollowingShortcuts.rawValue,
+            "SSH_FXP_RENAME": SFTPMessageKind.rename.rawValue,
+            "SSH_FXP_READLINK": SFTPMessageKind.readLink.rawValue,
+            "SSH_FXP_SYMLINK": SFTPMessageKind.makeLink.rawValue,
+            "SSH_FXP_STATUS": SFTPMessageKind.status.rawValue,
+            "SSH_FXP_HANDLE": SFTPMessageKind.handle.rawValue,
+            "SSH_FXP_DATA": SFTPMessageKind.data.rawValue,
+            "SSH_FXP_NAME": SFTPMessageKind.names.rawValue,
+            "SSH_FXP_ATTRS": SFTPMessageKind.attributes.rawValue,
+            "SSH_FXP_EXTENDED": SFTPMessageKind.extended.rawValue,
+            "SSH_FXP_EXTENDED_REPLY": SFTPMessageKind.extendedReply.rawValue,
+        ]
+        for (name, number) in fromTheDraft {
+            XCTAssertEqual(ours[name], number, "\(name) should be \(number)")
+        }
+        XCTAssertEqual(ours.count, fromTheDraft.count,
+                       "the two lists have drifted apart")
+    }
+
+    /// Every status code, likewise checked against the draft.
+    func testEveryStatusCodeMatchesTheDraft() {
+        XCTAssertEqual(SFTPStatusCode.ok.rawValue, 0)
+        XCTAssertEqual(SFTPStatusCode.endOfFile.rawValue, 1)
+        XCTAssertEqual(SFTPStatusCode.noSuchFile.rawValue, 2)
+        XCTAssertEqual(SFTPStatusCode.permissionDenied.rawValue, 3)
+        XCTAssertEqual(SFTPStatusCode.failure.rawValue, 4)
+        XCTAssertEqual(SFTPStatusCode.badMessage.rawValue, 5)
+        XCTAssertEqual(SFTPStatusCode.noConnection.rawValue, 6)
+        XCTAssertEqual(SFTPStatusCode.connectionLost.rawValue, 7)
+        XCTAssertEqual(SFTPStatusCode.operationUnsupported.rawValue, 8)
+    }
+
+    /// The flags for opening a file, and the flags saying which attributes are
+    /// present, both come straight from the draft.
+    func testEveryFlagMatchesTheDraft() {
+        XCTAssertEqual(SFTPOpenFlags.read.rawValue, 0x0000_0001)
+        XCTAssertEqual(SFTPOpenFlags.write.rawValue, 0x0000_0002)
+        XCTAssertEqual(SFTPOpenFlags.append.rawValue, 0x0000_0004)
+        XCTAssertEqual(SFTPOpenFlags.create.rawValue, 0x0000_0008)
+        XCTAssertEqual(SFTPOpenFlags.truncate.rawValue, 0x0000_0010)
+        XCTAssertEqual(SFTPOpenFlags.failIfItAlreadyExists.rawValue, 0x0000_0020)
+
+        // The attribute flags are private, so they are checked through the bytes
+        // that come out — which is the thing that actually goes on the wire.
+        var writer = SFTPWriter()
+        SFTPAttributes(sizeInBytes: 1).write(into: &writer)
+        XCTAssertEqual(Array(writer.bytes.prefix(4)), [0, 0, 0, 0x01], "SIZE is 0x1")
+
+        writer = SFTPWriter()
+        SFTPAttributes(ownerID: 1, groupID: 1).write(into: &writer)
+        XCTAssertEqual(Array(writer.bytes.prefix(4)), [0, 0, 0, 0x02], "UIDGID is 0x2")
+
+        writer = SFTPWriter()
+        SFTPAttributes(permissions: 0o644).write(into: &writer)
+        XCTAssertEqual(Array(writer.bytes.prefix(4)), [0, 0, 0, 0x04], "PERMISSIONS is 0x4")
+
+        writer = SFTPWriter()
+        SFTPAttributes(lastAccessed: 1, lastModified: 1).write(into: &writer)
+        XCTAssertEqual(Array(writer.bytes.prefix(4)), [0, 0, 0, 0x08], "ACMODTIME is 0x8")
+
+        writer = SFTPWriter()
+        SFTPAttributes(extended: [(name: "a", value: "b")]).write(into: &writer)
+        XCTAssertEqual(Array(writer.bytes.prefix(4)), [0x80, 0, 0, 0], "EXTENDED is 0x80000000")
     }
 }

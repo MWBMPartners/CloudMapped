@@ -43,7 +43,14 @@ public enum SFTPMessageKind: UInt8, Sendable, Hashable, CaseIterable {
     case closeHandle = 4
     case read = 5
     case write = 6
-    case statByPathFollowingLinks = 7      // LSTAT in the draft: does NOT follow
+    /// The draft calls this LSTAT. It does **not** follow a shortcut — it tells
+    /// you about the shortcut itself. Number 7.
+    ///
+    /// The naming here is deliberately the opposite way round from the draft's,
+    /// because "LSTAT" and "STAT" differ by one letter and the letter is easy to
+    /// miss, while the difference decides whether a shortcut out of the user's
+    /// folder gets followed (§75).
+    case statByPathWithoutFollowingShortcuts = 7
     case statByHandle = 8
     case setAttributesByPath = 9
     case setAttributesByHandle = 10
@@ -53,7 +60,9 @@ public enum SFTPMessageKind: UInt8, Sendable, Hashable, CaseIterable {
     case makeDirectory = 14
     case removeDirectory = 15
     case resolvePath = 16
-    case statByPath = 17                   // STAT: follows links
+    /// The draft calls this STAT. It **does** follow a shortcut, and tells you
+    /// about whatever is at the end of it. Number 17.
+    case statByPathFollowingShortcuts = 17
     case rename = 18
     case readLink = 19
     case makeLink = 20
@@ -482,7 +491,7 @@ public enum SFTPRequest {
         var writer = SFTPWriter()
         writer.writeUInt32(id)
         writer.writeFilename(path)
-        return writer.framed(as: SFTPMessageKind.statByPath.rawValue)
+        return writer.framed(as: SFTPMessageKind.statByPathFollowingShortcuts.rawValue)
     }
 
     /// Asks about a path WITHOUT following a shortcut — so a shortcut is
@@ -494,7 +503,7 @@ public enum SFTPRequest {
         var writer = SFTPWriter()
         writer.writeUInt32(id)
         writer.writeFilename(path)
-        return writer.framed(as: SFTPMessageKind.statByPathFollowingLinks.rawValue)
+        return writer.framed(as: SFTPMessageKind.statByPathWithoutFollowingShortcuts.rawValue)
     }
 
     public static func statByHandle(id: UInt32, handle: [UInt8]) -> [UInt8] {
