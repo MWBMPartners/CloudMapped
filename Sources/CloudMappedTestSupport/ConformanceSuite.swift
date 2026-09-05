@@ -262,13 +262,38 @@ public enum ConformanceSuite {
         await check("listing paginates without loss or duplication", .containers) {
             var seen: [RemoteItemID] = []
             var token: String? = nil
-            for _ in 0..<64 {
+            // BOUNDED BY WORK DONE, NOT BY PAGES READ.
+            //
+            // A page is however much the service decides to hand back, so a
+            // count of pages measures the service's choice rather than ours. S3
+            // returns up to a thousand keys at a time; SFTP's directory read
+            // returns about a hundred. A ceiling of 64 pages is therefore 64,000
+            // items on one and 6,400 on the other — and a real home directory
+            // can exceed the smaller figure, so a perfectly correct provider
+            // would have been reported as broken. Found while working out how
+            // SFTP would fit; see issue #67.
+            let mostItemsWorthWalking = 250_000
+            var pagesRead = 0
+            while seen.count < mostItemsWorthWalking {
                 let page = try await provider.listContainer(nil, pageToken: token)
                 seen.append(contentsOf: page.items.map(\.remoteID))
+                pagesRead += 1
                 token = page.nextPageToken
                 if token == nil { break }
+                // A service handing back page after page with nothing in them is
+                // not paginating, it is looping. Bounded separately, because the
+                // item ceiling above would never be reached.
+                if page.items.isEmpty && pagesRead > 100 {
+                    throw ConformanceFailure(
+                        "handed back \(pagesRead) pages with nothing in them; this is a loop, "
+                        + "not a listing")
+                }
             }
-            guard token == nil else { throw ConformanceFailure("pagination did not terminate in 64 pages") }
+            guard token == nil else {
+                throw ConformanceFailure(
+                    "the listing had not finished after \(seen.count) items in \(pagesRead) "
+                    + "pages, so this check gave up rather than walking for ever")
+            }
             guard Set(seen).count == seen.count else { throw ConformanceFailure("an item was listed twice") }
             let missing = expected.subtracting(seen)
             guard missing.isEmpty else {
