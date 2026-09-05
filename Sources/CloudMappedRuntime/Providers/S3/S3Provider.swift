@@ -116,6 +116,31 @@ public struct S3Provider: StorageProvider {
             supportState: supportState)
     }
 
+    // MARK: - What is actually there
+
+    /// Asks S3 what it holds at one key, using a request that fetches the
+    /// headers and none of the content.
+    ///
+    /// This is what makes recovery from an interruption safe. If an upload was
+    /// sent and no answer came back, repeating it could leave two copies or
+    /// overwrite something newer; asking first turns a guess into a fact (§66).
+    public func describe(_ item: RemoteItemID) async throws -> RemoteItem? {
+        do {
+            let reply = try await perform(
+                method: "HEAD", key: item.rawValue, operation: .download, item: item)
+            return try await record(
+                key: item.rawValue,
+                kind: item.rawValue.hasSuffix("/") ? .container : .file,
+                size: reply.header("Content-Length").flatMap(Int64.init),
+                etag: reply.header("ETag"),
+                lastModified: reply.header("Last-Modified"),
+                checksum: reply.header("x-amz-checksum-sha256"))
+        } catch ProviderError.notFound {
+            // Nothing there. That is an answer, not a failure.
+            return nil
+        }
+    }
+
     // MARK: - Listing
 
     public func listContainer(_ container: RemoteItemID?, pageToken: String?) async throws -> ItemPage {

@@ -197,6 +197,62 @@ public enum ConformanceSuite {
             }
         }
 
+        // ---- asking what is actually there ---------------------------------
+        // Not tied to a declared capability, because it is not optional. §66
+        // forbids repeating an operation whose outcome is unknown, and following
+        // that rule requires a way to ask the destination what it holds.
+        //
+        // The check is deliberately about LYING rather than about knowing. A
+        // provider may legitimately not see a just-written file yet, and may
+        // legitimately be unable to answer at all. What it must never do is
+        // claim something is there when it is not — a transfer engine acting on
+        // that would skip an upload that never happened, and the file would be
+        // lost while appearing safe.
+        do {
+            let neverWritten = RemoteItemID("conformance-never-written-\(UUID().uuidString)")
+            let found = try await provider.describe(neverWritten)
+            if found == nil {
+                record("describe does not invent something that was never there", nil, .passed)
+            } else {
+                record("describe does not invent something that was never there", nil, .failed(
+                    "reported an item at a location nothing was ever written to; "
+                    + "recovery acting on that would skip a transfer that never happened"))
+            }
+        } catch let failure as ProviderError where failure.requiresReconciliation {
+            // "I cannot tell you" is an honest answer, and it is reported rather
+            // than hidden, because it means recovery must quarantine instead of
+            // deciding.
+            record("describe does not invent something that was never there", nil,
+                   .notImplemented("this provider cannot answer what it holds, so a job "
+                                   + "interrupted against it can never be resolved automatically"))
+        } catch {
+            record("describe does not invent something that was never there", nil, .failed(
+                "failed with \(error) instead of answering or saying it could not"))
+        }
+
+        if let item = uploaded {
+            do {
+                if let seen = try await provider.describe(item.remoteID) {
+                    if seen.remoteID == item.remoteID {
+                        record("describe finds an item that was just uploaded", nil, .passed)
+                    } else {
+                        record("describe finds an item that was just uploaded", nil, .failed(
+                            "asked about \(item.remoteID) and was told about \(seen.remoteID)"))
+                    }
+                } else {
+                    // Legitimate on a service where a write is not immediately
+                    // visible. Recorded rather than passed, because the probe
+                    // demonstrated nothing.
+                    record("describe finds an item that was just uploaded", nil, .inconclusive(
+                        "the item was not visible yet; this is normal on an eventually "
+                        + "consistent service and means recovery must allow for it"))
+                }
+            } catch {
+                record("describe finds an item that was just uploaded", nil, .failed(
+                    "failed with \(error)"))
+            }
+        }
+
         // ---- listing and pagination ----------------------------------------
         // The fixtures uploaded above must all appear. An earlier version
         // asserted only "no duplicates", which an EMPTY listing satisfies

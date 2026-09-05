@@ -99,6 +99,12 @@ public actor CorruptingProvider: StorageProvider {
         self.corruptEvery = Swift.max(1, corruptEvery)
     }
 
+    public func describe(_ i: RemoteItemID) async throws -> RemoteItem? {
+        // Corruption is about the BYTES, not about what exists. A provider that
+        // lied here as well would make it impossible to tell a corrupted
+        // download from a missing file.
+        try await inner.describe(i)
+    }
     public func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
         try await inner.listContainer(c, pageToken: pageToken)
     }
@@ -209,6 +215,18 @@ public actor EventuallyConsistentProvider: StorageProvider {
     public func download(_ item: RemoteItemID, range: ByteRange?) async throws -> PayloadStream {
         guard isVisibleForRead(item) else { throw ProviderError.notFound(item) }
         return try await inner.download(item, range: range)
+    }
+
+    /// Subject to the same delay as everything else, on purpose.
+    ///
+    /// This is the case that catches a naive transfer engine. After an
+    /// interruption it asks "is my file there?", the answer on such a service is
+    /// "not yet" even though the upload succeeded, and an engine that treats
+    /// that as "no" uploads it a second time. Making this honest about the delay
+    /// is what lets a test prove the engine copes.
+    public func describe(_ item: RemoteItemID) async throws -> RemoteItem? {
+        guard isVisibleForRead(item) else { return nil }
+        return try await inner.describe(item)
     }
 
     public func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {

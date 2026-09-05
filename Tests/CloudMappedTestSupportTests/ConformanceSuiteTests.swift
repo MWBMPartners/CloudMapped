@@ -111,6 +111,7 @@ private struct OverDeclaringProvider: StorageProvider {
             supportState: actual.supportState)
     }
 
+    func describe(_ i: RemoteItemID) async throws -> RemoteItem? { try await inner.describe(i) }
     func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
         try await inner.listContainer(c, pageToken: pageToken)
     }
@@ -138,6 +139,7 @@ private struct MisrefusingProvider: StorageProvider {
         supportedOperations: [.upload, .containers],
         apiProvenance: .reverseEngineered, supportState: .experimental)
 
+    func describe(_ i: RemoteItemID) async throws -> RemoteItem? { nil }
     func listContainer(_ c: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
         throw ProviderError.unsupportedOperation(.nestedFolders)
     }

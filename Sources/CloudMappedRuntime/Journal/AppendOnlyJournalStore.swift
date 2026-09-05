@@ -230,6 +230,12 @@ private struct CodableEntry: Codable {
             kind = "transition"; operationID = nil; operation = nil
             result = nil; detail = nil
             self.from = from.rawValue; self.to = to.rawValue; self.reason = reason
+        case let .recovery(from, to, reason):
+            // A distinct word on the line, so somebody reading the file after an
+            // incident can see at a glance where recovery stepped in.
+            kind = "recovery"; operationID = nil; operation = nil
+            result = nil; detail = nil
+            self.from = from.rawValue; self.to = to.rawValue; self.reason = reason
         }
     }
 
@@ -274,6 +280,12 @@ private struct CodableEntry: Codable {
                 throw Malformed(description: "unknown transition states '\(from ?? "nil")' -> '\(to ?? "nil")'")
             }
             event = .transition(from: parsedFrom, to: parsedTo, reason: reason ?? "")
+        case "recovery":
+            guard let rawFrom = from, let parsedFrom = TransferState(rawValue: rawFrom),
+                  let rawTo = to, let parsedTo = TransferState(rawValue: rawTo) else {
+                throw Malformed(description: "unknown recovery states '\(from ?? "nil")' -> '\(to ?? "nil")'")
+            }
+            event = .recovery(from: parsedFrom, to: parsedTo, reason: reason ?? "")
         default:
             throw Malformed(description: "unknown record kind '\(kind)'")
         }

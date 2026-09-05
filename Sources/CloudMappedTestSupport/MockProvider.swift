@@ -259,6 +259,17 @@ public actor MockProvider: StorageProvider {
 
     // MARK: - StorageProvider
 
+    /// Answers "what is at this location?".
+    ///
+    /// Deliberately NOT gated on any declared capability, and deliberately not
+    /// affected by the fault injection above. A transfer engine recovering from
+    /// an interruption asks this question to avoid repeating work whose outcome
+    /// it does not know; a version of it that could itself fail arbitrarily
+    /// would make recovery impossible to reason about.
+    public func describe(_ item: RemoteItemID) async throws -> RemoteItem? {
+        items[item]
+    }
+
     public func listContainer(_ container: RemoteItemID?, pageToken: String?) async throws -> ItemPage {
         try await begin(.containers)
         if let container { try requireContainer(container) }

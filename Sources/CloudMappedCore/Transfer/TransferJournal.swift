@@ -70,6 +70,19 @@ public enum JournalEvent: Sendable, Hashable {
     case outcome(id: String, result: OperationResult, detail: String?)
     /// A state transition, with its reason.
     case transition(from: TransferState, to: TransferState, reason: String)
+    /// A state change that recovery made, which the ordinary rules do not allow.
+    ///
+    /// A SEPARATE kind of record on purpose. §66 says recovery may reach a state
+    /// by a path the ordinary table does not list — a job that failed halfway
+    /// can turn out to have finished after all, once the destination is asked.
+    /// But that must be visible as what it is. Recording it as an ordinary
+    /// change would either be rejected as impossible, or, worse, quietly widen
+    /// what "ordinary" means until nobody can tell a normal transfer from a
+    /// repaired one.
+    ///
+    /// Anybody reading the file sees the word recovery and knows to expect a
+    /// jump, and a reason saying what was found that justified it.
+    case recovery(from: TransferState, to: TransferState, reason: String)
 }
 
 /// One durable, self-describing record (§65 rule 2).
@@ -192,6 +205,8 @@ public enum JournalReplay {
                 unresolved.removeAll { $0.id == id }
             case let .transition(_, to, _):
                 state = to
+            case let .recovery(_, to, _):
+                state = to
             }
         }
 
@@ -260,6 +275,28 @@ public enum JournalReplay {
                 }
                 if !from.canTransition(to: to) {
                     problems.append("illegal transition \(from) -> \(to) (\(reason))")
+                }
+                expected = to
+
+            case let .recovery(from, to, reason):
+                if expected == nil, from != .queued {
+                    problems.append("the first change starts in \(from), but a job begins in queued")
+                }
+                if let expected, expected != from {
+                    problems.append("recovery moved from \(from) but the journal was in \(expected)")
+                }
+                // The jump itself is allowed — that is what recovery is for. What
+                // is NOT allowed is declaring an ending while something is still
+                // unanswered. Saying a job finished, failed for good, or was
+                // cancelled while nobody knows what the destination did is the
+                // exact dishonesty §66 exists to prevent: it closes the record
+                // on a question that was never asked.
+                if !open.isEmpty,
+                   to == .committed || to == .terminalFailure || to == .cancelled {
+                    problems.append(
+                        "recovery moved to \(to) while \(open.values.joined(separator: ", ")) "
+                        + "was still unanswered (\(reason)) — an ending cannot be recorded "
+                        + "before the destination has been asked what it holds")
                 }
                 expected = to
 

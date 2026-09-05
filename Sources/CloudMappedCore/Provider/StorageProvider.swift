@@ -156,6 +156,35 @@ public struct ProviderQuota: Sendable, Hashable {
 public protocol StorageProvider: Sendable {
     var manifest: ProviderManifest { get }
 
+    /// Asks the provider what it holds at one location.
+    ///
+    /// Returns `nil` when there is nothing there. "Nothing there" is an ANSWER,
+    /// not a failure, which is why this returns an optional rather than throwing
+    /// the way `download` does.
+    ///
+    /// WHY THIS IS REQUIRED OF EVERY PROVIDER, WHILE ALMOST NOTHING ELSE IS.
+    ///
+    /// §66 forbids repeating an operation whose outcome is unknown. If an upload
+    /// was sent and no answer came back, the file may be there or may not, and
+    /// sending it again could leave two copies — or, worse, overwrite a newer
+    /// version somebody else wrote in the meantime. The rule is to ask the
+    /// destination what it actually holds and act on the answer.
+    ///
+    /// You cannot follow that rule without a way to ask. So this is part of the
+    /// contract rather than an optional capability: a transfer engine that
+    /// cannot ask this question cannot recover safely from an interruption, and
+    /// an interruption is not an edge case — it is a laptop lid closing.
+    ///
+    /// A provider that genuinely cannot answer — an upload-only service that
+    /// never lets you read anything back, which §31 requires the design to
+    /// accommodate — must throw ``ProviderError/indeterminate(detail:)`` saying
+    /// so. That is the truth, and it makes the consequence visible: recovery
+    /// will quarantine rather than guess. What it must NOT do is return `nil`,
+    /// because "I cannot tell you" and "there is nothing there" would then be
+    /// indistinguishable, and acting on the second when the first was true is
+    /// exactly how a file gets uploaded twice or deleted once too often.
+    func describe(_ item: RemoteItemID) async throws -> RemoteItem?
+
     /// Lists one page of a container. A `nil` container means the root.
     func listContainer(_ container: RemoteItemID?, pageToken: String?) async throws -> ItemPage
 
