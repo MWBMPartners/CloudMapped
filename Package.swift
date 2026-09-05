@@ -42,7 +42,12 @@ let package = Package(
     products: [
         // The platform-neutral domain model and the algorithms over it.
         // Decides what should happen; performs no I/O. See ADR-0013.
-        .library(name: "CloudMappedCore", targets: ["CloudMappedCore"])
+        .library(name: "CloudMappedCore", targets: ["CloudMappedCore"]),
+
+        // §152's deterministic test providers. A SEPARATE product so that
+        // mocks, fault injection and latency simulation cannot be linked into
+        // a shipping build by accident.
+        .library(name: "CloudMappedTestSupport", targets: ["CloudMappedTestSupport"])
     ],
 
     targets: [
@@ -55,9 +60,19 @@ let package = Package(
                 .swiftLanguageMode(.v6)
             ]
         ),
+        .target(
+            name: "CloudMappedTestSupport",
+            dependencies: ["CloudMappedCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
         .testTarget(
             name: "CloudMappedCoreTests",
             dependencies: ["CloudMappedCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .testTarget(
+            name: "CloudMappedTestSupportTests",
+            dependencies: ["CloudMappedTestSupport", "CloudMappedCore"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         )
     ]
