@@ -465,6 +465,65 @@ fell straight out of doing so.
 
 ---
 
+## R-008 — The transfer engine
+
+| | |
+|---|---|
+| **Date** | 2026-09-05 |
+| **Reviewer** | Codex CLI, model `gpt-6-astra`, read-only sandbox |
+| **Scope** | `TransferEngine`, `JobJournal`, `TransferReconciliation`, `TransferRegister`, and the engine's tests |
+| **Findings** | 10 — 7 high severity, 1 medium, 2 hollow tests |
+| **Disposition** | **All 10 accepted and fixed.** Nothing rejected. |
+| **Evidence** | 349 tests, 0 failures |
+
+The riskiest code in the project so far, and the review found it. Seven of the
+ten were ways a crash at the wrong moment produced a lost file, a duplicate
+file, or a transfer recorded as finished that never happened.
+
+The reviewer **built a working model of the journal's validation rules in
+Python** and ran unsafe histories through it. Three ways round a guard I had
+written the same afternoon fell straight out:
+
+```text
+invented success:                     problems=[]; state=committed; unresolved=[]
+ordinary cancellation with open upload: problems=[]; state=cancelled; unresolved=['upload']
+recovery bypass via committing:        problems=[]; state=committed; unresolved=['upload']
+direct recovery ending (control):      problems=['unanswered ending']
+```
+
+The first line is a record consisting of nothing but a jump to "finished". No
+file was ever sent, and it read as a delivered file.
+
+### The seven that could have cost somebody a file
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 1 | "Nothing is there" was treated as proof that sending again was safe. It is an answer at a moment in time, not a promise the request that never answered will not land a second later. On a service that gives every upload its own identity, a late arrival means two files | the decision now carries what sending again would risk. Where the file goes to a place we chose, a repeat rewrites the same place and is harmless. Where the service assigns identities, the engine refuses to send again unless somebody has explicitly accepted the risk at the call site. And a refusal on the resend *because the file is already there* is now read as good news — the original arrived after all |
+| 2 | A file of the same name and length was accepted as the one we sent. The sequence: the intention is written down, the machine dies **before the upload is even sent**, and an older file of that name and length was already there. Recovery called the job finished and recorded a transfer that never happened — the user's file not backed up, and CloudMapped saying it was | evidence is now judged against the standard the job asked for. Length alone settles it only for a job that explicitly asked for the weakest standard; anything more needs a fingerprint or at least the service's own content marker. The destination is also now required to answer about the thing it was asked about |
+| 3 | A failure to WRITE the success record was caught by the same handler as a failure of the upload, and written down as "the upload failed". The file was at the destination; recovery would have sent it again | the two are separated. Once the destination has acted, nothing that goes wrong afterwards can be recorded as the upload failing. If the record cannot be written, the loose end simply stands — which says exactly the true thing: something was attempted and we do not know what happened |
+| 3b | A write could fail after partly landing, leaving the next entry number unknown. A later attempt could then write a second entry with the same number, making the whole file unreadable | a failed write poisons the record. Nothing further is written or attempted, because we cannot tell what reached the disk |
+| 4 | Two records of the same job could be open at once. Both read the same file, both work out the same next entry number, both write there — and neither sees the other's unfinished work, so both could send the same file | refused within a process. Across processes that is the lease's job, and both now exist |
+| 5 | Recovery could settle an operation that was **still running**, decide the destination had done nothing, and send the file again while the first request was still in flight. Two concurrent recoveries could also settle each other's attempts, because settling named nothing | settling must name which loose end it is tying off, and is refused while anything is in flight. An attempt finishing late can no longer clear a newer attempt's loose end |
+| 6 | The engine never consulted the verification level the job asked for. A job asking for the content to be checked against a fingerprint committed having compared nothing. The resend path was worse — it walked straight through to finished with no check at all | both paths go through one check, which compares what it can and refuses to record a job as finished on weaker evidence than was asked for |
+| 7 | The writer never refused an ending while something was unanswered, and the reader's guard covered only the recovery route — so the three histories above all read as valid | the rule applies to every route, in the writer and in the reader. Reaching "finished" additionally requires that something was actually reported as having worked |
+
+### The two that were medium, and the two hollow tests
+
+| # | What was wrong | What it does now |
+|---|---|---|
+| 8 | A machine dying between recording an upload's outcome and walking the job forward left it stuck for ever. Recovery returned the state and changed nothing; starting again was refused as an impossible change of state | a job that stopped part-way with nothing unanswered is now carried on — after asking the destination, because the record saying the upload worked does not mean the file is still there |
+| 9 | The write-ahead test compared two journal entries after the fact. Moving the intent write to just **after** the upload would still have passed | the record is now inspected from **inside** the provider call, before anything has been changed. A second test proves the destination is never touched at all when the intention cannot be written |
+| 10 | The test named "an ending cannot be recorded" required the unsafe record to be written successfully and then checked that reading it back complained. Fixing the writer would have made the test fail | it now asserts immediate refusal, an unchanged record, an unchanged state and a surviving loose end |
+
+### What this review did that the others did not
+
+It built an executable model of the rules rather than arguing about them. Three
+guards written the same day were shown to be bypassable in seconds. That is now
+the expected standard for anything in this project with a validator in it: if a
+rule can be modelled in twenty lines of Python, model it and try to break it.
+
+---
+
 ## Pending reviews
 
 Queued for Codex under §249. §252's "record the pending review" fallback applies
@@ -474,4 +533,4 @@ only when Codex is genuinely unavailable — it is not a standing excuse to skip
 |---|---|---|
 | R-004 | The §188 documentation set (25 documents) | 2026-09-05 |
 | R-005 | CI and security workflows | complete |
-| R-008 | The transfer engine, once it exists | pending |
+| R-009 | The SFTP provider, once the dependency decision is made | pending |

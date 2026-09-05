@@ -55,6 +55,10 @@ public actor JobJournal {
         case operationAlreadyOutstanding(String)
         case nothingOutstanding
         case journalUnreadable([String])
+        case alreadyOpenElsewhere(UUID)
+        case recordKeepingIsBroken(String)
+        case resolvingSomethingElse(asked: String, actual: String)
+        case cannotEndWhileSomethingIsUnanswered(String)
 
         public var description: String {
             switch self {
@@ -68,8 +72,44 @@ public actor JobJournal {
             case let .journalUnreadable(problems):
                 "the record of this job cannot be trusted: \(problems.joined(separator: "; ")). "
                 + "It must be quarantined rather than guessed at (§156)."
+            case let .alreadyOpenElsewhere(job):
+                "this part of the app already has job \(job) open. Two records of the same job "
+                + "would each number their entries from the same place, producing a file that "
+                + "cannot be read back — and, worse, each could send the same file (§65)."
+            case let .recordKeepingIsBroken(why):
+                "the record for this job can no longer be trusted: \(why). Nothing further "
+                + "will be written or attempted, because we cannot tell what did and did not "
+                + "reach the disk, and acting on a record we cannot read is how a file gets "
+                + "sent twice or lost (§156)."
+            case let .resolvingSomethingElse(asked, actual):
+                "asked to settle \"\(asked)\" but the unanswered operation is now \"\(actual)\". "
+                + "Settling it anyway would close the wrong question."
+            case let .cannotEndWhileSomethingIsUnanswered(what):
+                "cannot record an ending while \"\(what)\" is still unanswered. That would "
+                + "close the record on a question nobody asked (§66)."
             }
         }
+    }
+
+    /// Which jobs already have a record open in this process.
+    ///
+    /// Two records of one job is not a theoretical worry. Both read the same
+    /// file, both work out the same next entry number, and both write there —
+    /// producing a file that cannot be read back afterwards. Worse, neither sees
+    /// the other's unfinished work, so both can send the same file.
+    ///
+    /// This covers ONE process. Stopping two different processes doing it is the
+    /// lease's job (`JobLeases`), and both are needed. Cross-review R-008.
+    private static let openJobs = OpenJobRegister()
+
+    final class OpenJobRegister: @unchecked Sendable {
+        private let lock = NSLock()
+        private var open: Set<UUID> = []
+        func take(_ job: UUID) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return open.insert(job).inserted
+        }
+        func release(_ job: UUID) { lock.lock(); open.remove(job); lock.unlock() }
     }
 
     public let job: UUID
@@ -85,6 +125,13 @@ public actor JobJournal {
     /// True when the record on disk was damaged at its end and the damaged part
     /// was set aside. Not fatal — §65 expects it — but worth reporting.
     public private(set) var discardedTornRecord = false
+    /// Set the moment a write fails. Once it is set, nothing more is written or
+    /// attempted, because we no longer know what reached the disk.
+    private var broken: String?
+    /// The operation currently being attempted, if any. Different from
+    /// `outstanding`: something can be unanswered from a previous run without
+    /// anything being in flight now.
+    private var inFlight: String?
 
     /// Opens a job's record, continuing from whatever is already written.
     ///
@@ -97,12 +144,22 @@ public actor JobJournal {
         process: ProcessIdentity,
         clock: @escaping @Sendable () -> Date = { Date() }
     ) throws {
+        // Claimed BEFORE anything is read, so two records of one job cannot
+        // both get as far as looking at the file.
+        guard Self.openJobs.take(job) else { throw JournalError.alreadyOpenElsewhere(job) }
         self.job = job
         self.store = store
         self.process = process
         self.clock = clock
 
-        let (entries, torn) = try store.read()
+        let entries: [JournalEntry]
+        let torn: Bool
+        do {
+            (entries, torn) = try store.read()
+        } catch {
+            Self.openJobs.release(job)
+            throw error
+        }
         self.discardedTornRecord = torn
         let mine = entries.filter { $0.job == job }
         self.sequence = (mine.map(\.sequence).max() ?? -1) + 1
@@ -113,8 +170,12 @@ public actor JobJournal {
             self.outstanding = nil
         } else {
             let problems = JournalReplay.validate(mine)
-            guard problems.isEmpty else { throw JournalError.journalUnreadable(problems) }
+            guard problems.isEmpty else {
+                Self.openJobs.release(job)
+                throw JournalError.journalUnreadable(problems)
+            }
             guard let recovered = JournalReplay.replay(mine) else {
+                Self.openJobs.release(job)
                 throw JournalError.journalUnreadable(["the record could not be replayed"])
             }
             self.state = recovered.state
@@ -146,8 +207,21 @@ public actor JobJournal {
         return open.last
     }
 
+    /// Lets go of the job, so another part of the app may open its record.
+    ///
+    /// Call it when finished. It also happens automatically when this object
+    /// goes away, but relying on that makes the moment unpredictable.
+    public func close() {
+        Self.openJobs.release(job)
+    }
+
+    deinit { Self.openJobs.release(job) }
+
     /// What still needs checking against the far end, if anything.
     public var unresolvedOperation: String? { outstanding?.operation }
+
+    /// Whether the record can still be trusted.
+    public var isUsable: Bool { broken == nil }
 
     // MARK: - Recording
 
@@ -157,6 +231,8 @@ public actor JobJournal {
     /// without why is nearly useless to whoever reads it after an incident, and
     /// §83 requires CloudMapped to be able to explain itself.
     public func transition(to next: TransferState, reason: String) throws {
+        try refuseIfBroken()
+        try refuseAnEndingWithLooseEnds(next)
         guard state.ordinarySuccessors.contains(next) else {
             throw JournalError.journalUnreadable([
                 "\(state.rawValue) does not lead to \(next.rawValue)"
@@ -175,6 +251,8 @@ public actor JobJournal {
     /// widening the ordinary table instead would make every future reader
     /// believe the path was normal.
     public func recoveryTransition(to next: TransferState, reason: String) throws {
+        try refuseIfBroken()
+        try refuseAnEndingWithLooseEnds(next)
         try write(.recovery(from: state, to: next, reason: reason))
         state = next
     }
@@ -188,19 +266,23 @@ public actor JobJournal {
         _ operation: String,
         _ body: @Sendable () async throws -> T
     ) async throws -> T {
+        try refuseIfBroken()
         if let outstanding {
             throw JournalError.operationAlreadyOutstanding(outstanding.operation)
+        }
+        if let inFlight {
+            throw JournalError.operationAlreadyOutstanding(inFlight)
         }
         let id = UUID().uuidString
         attempt += 1
         try write(.intent(id: id, operation: operation))
         outstanding = (id, operation)
+        inFlight = operation
+        defer { inFlight = nil }
 
+        let value: T
         do {
-            let value = try await body()
-            try write(.outcome(id: id, result: .succeeded, detail: nil))
-            outstanding = nil
-            return value
+            value = try await body()
         } catch let failure as ProviderError where failure.requiresReconciliation {
             // The far end may or may not have acted. Recording this as a plain
             // failure would be a lie, and a lie in the direction that causes a
@@ -210,9 +292,34 @@ public actor JobJournal {
             throw failure
         } catch {
             try write(.outcome(id: id, result: .failed, detail: "\(error)"))
-            outstanding = nil
+            clearIfStillOurs(id)
             throw error
         }
+
+        // FROM HERE ON, THE FAR END HAS ALREADY ACTED.
+        //
+        // Anything that goes wrong now is a failure to write things down, not a
+        // failure of the upload — and it must never be recorded as one. An
+        // earlier version had this write inside the same `do` as the work, so a
+        // disk error while recording success fell into the catch-all below and
+        // was written down as "the upload failed". Recovery would then have sent
+        // a file that was already there. Cross-review R-008.
+        //
+        // If the record cannot be written, the loose end simply stands. That is
+        // the right outcome: it says "something was attempted and we do not know
+        // what happened", which is precisely true, and recovery will ask.
+        try write(.outcome(id: id, result: .succeeded, detail: nil))
+        clearIfStillOurs(id)
+        return value
+    }
+
+    /// Clears the loose end only if it is still the one this attempt created.
+    ///
+    /// Without the check, an older attempt finishing late would wipe out a
+    /// NEWER attempt's loose end — and the newer one is the one that still needs
+    /// checking against the far end. Cross-review R-008.
+    private func clearIfStillOurs(_ id: String) {
+        if outstanding?.id == id { outstanding = nil }
     }
 
     /// Ties off a loose end, after the far end has been asked what it holds.
@@ -220,8 +327,24 @@ public actor JobJournal {
     /// This is the ONLY way an unresolved operation is cleared, and it is
     /// deliberately awkward to call: it takes a stated result and a reason, so
     /// the record says what was found rather than that somebody moved on.
-    public func resolveOutstanding(as result: OperationResult, because reason: String) throws {
+    /// - Parameter operation: which loose end is being tied off, by name. Named
+    ///   rather than assumed, because two things can go wrong otherwise: a
+    ///   settlement meant for one attempt can land on a later one, and a
+    ///   settlement can be applied to an operation that is still running.
+    public func resolveOutstanding(
+        _ operation: String, as result: OperationResult, because reason: String
+    ) throws {
+        try refuseIfBroken()
         guard let pending = outstanding else { throw JournalError.nothingOutstanding }
+        // Settling something that is STILL RUNNING is the worst of these. It
+        // would let recovery decide the far end did nothing while the original
+        // request is still on its way, and then send the file again.
+        if let inFlight {
+            throw JournalError.operationAlreadyOutstanding(inFlight)
+        }
+        guard pending.operation == operation else {
+            throw JournalError.resolvingSomethingElse(asked: operation, actual: pending.operation)
+        }
         guard result.isResolved else {
             throw JournalError.operationAlreadyOutstanding(pending.operation)
         }
@@ -229,10 +352,42 @@ public actor JobJournal {
         outstanding = nil
     }
 
+    private func refuseIfBroken() throws {
+        if let broken { throw JournalError.recordKeepingIsBroken(broken) }
+    }
+
+    /// An ending cannot be recorded while something is unanswered.
+    ///
+    /// The validator refuses such a record when reading it back. Refusing to
+    /// WRITE it in the first place is better: the record never becomes
+    /// unreadable, and the mistake surfaces where it was made rather than on
+    /// somebody's machine after a crash.
+    private func refuseAnEndingWithLooseEnds(_ next: TransferState) throws {
+        guard next == .committed || next == .terminalFailure || next == .cancelled,
+              let outstanding else { return }
+        throw JournalError.cannotEndWhileSomethingIsUnanswered(outstanding.operation)
+    }
+
     private func write(_ event: JournalEvent) throws {
-        try store.append(JournalEntry(
-            sequence: sequence, job: job, recordedAt: clock(),
-            process: process, attempt: attempt, event: event))
+        do {
+            try store.append(JournalEntry(
+                sequence: sequence, job: job, recordedAt: clock(),
+                process: process, attempt: attempt, event: event))
+        } catch {
+            // A FAILED WRITE POISONS THE RECORD, and that is deliberate.
+            //
+            // We do not know how far the write got. It may have reached the disk
+            // and failed while being flushed, or it may not have started. So the
+            // next entry number is unknown — and using it anyway would produce
+            // two entries with the same number, which makes the whole file
+            // unreadable afterwards.
+            //
+            // Refusing to go on is the safe answer. The record ends where it
+            // ends, recovery reads what is there, and the loose end says what to
+            // check. Cross-review R-008.
+            broken = "\(error)"
+            throw JournalError.recordKeepingIsBroken("\(error)")
+        }
         sequence += 1
     }
 }

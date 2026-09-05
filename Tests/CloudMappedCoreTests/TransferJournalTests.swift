@@ -197,7 +197,13 @@ final class TransferJournalTests: XCTestCase {
     }
 
     func testACommittedJobIsCleanAndValid() {
+        // The upload itself is part of the fixture now, because a record that
+        // reaches "finished" without anything ever having worked describes a
+        // file that was recorded as delivered and never sent. The validator
+        // refuses that, and rightly — cross-review R-008.
         let entries = started() + [
+            entry(.intent(id: "op-1", operation: "upload")),
+            entry(.outcome(id: "op-1", result: .succeeded, detail: nil)),
             entry(.transition(from: .transferring, to: .finalising, reason: "3")),
             entry(.transition(from: .finalising, to: .verifying, reason: "4")),
             entry(.transition(from: .verifying, to: .committing, reason: "5")),

@@ -263,41 +263,22 @@ public enum JournalReplay {
 
         var expected: TransferState? = nil
         var open: [String: String] = [:]     // invocation id -> operation
+        // Whether anything at all has ever been reported as having worked.
+        // Needed because "finished" has to mean something actually happened.
+        var anythingSucceeded = false
 
         for entry in ordered {
             switch entry.event {
             case let .transition(from, to, reason):
-                if expected == nil, from != .queued {
-                    problems.append("the first transition starts in \(from), but a job begins in queued")
-                }
-                if let expected, expected != from {
-                    problems.append("transition from \(from) but the journal was in \(expected)")
-                }
-                if !from.canTransition(to: to) {
-                    problems.append("illegal transition \(from) -> \(to) (\(reason))")
-                }
+                problems.append(contentsOf: Self.problemsWithAStateChange(
+                    from: from, to: to, reason: reason, wasRecovery: false,
+                    journalWasIn: expected, unanswered: open, anythingSucceeded: anythingSucceeded))
                 expected = to
 
             case let .recovery(from, to, reason):
-                if expected == nil, from != .queued {
-                    problems.append("the first change starts in \(from), but a job begins in queued")
-                }
-                if let expected, expected != from {
-                    problems.append("recovery moved from \(from) but the journal was in \(expected)")
-                }
-                // The jump itself is allowed — that is what recovery is for. What
-                // is NOT allowed is declaring an ending while something is still
-                // unanswered. Saying a job finished, failed for good, or was
-                // cancelled while nobody knows what the destination did is the
-                // exact dishonesty §66 exists to prevent: it closes the record
-                // on a question that was never asked.
-                if !open.isEmpty,
-                   to == .committed || to == .terminalFailure || to == .cancelled {
-                    problems.append(
-                        "recovery moved to \(to) while \(open.values.joined(separator: ", ")) "
-                        + "was still unanswered (\(reason)) — an ending cannot be recorded "
-                        + "before the destination has been asked what it holds")
-                }
+                problems.append(contentsOf: Self.problemsWithAStateChange(
+                    from: from, to: to, reason: reason, wasRecovery: true,
+                    journalWasIn: expected, unanswered: open, anythingSucceeded: anythingSucceeded))
                 expected = to
 
             case let .intent(id, operation):
@@ -318,8 +299,68 @@ public enum JournalReplay {
                 if open[id] == nil {
                     problems.append("outcome for \(id) with no matching intent")
                 }
+                if result == .succeeded { anythingSucceeded = true }
                 if result.isResolved { open.removeValue(forKey: id) }
             }
+        }
+        return problems
+    }
+
+    /// Everything wrong with one change of state.
+    ///
+    /// Shared between the ordinary kind and the recovery kind ON PURPOSE. An
+    /// earlier version guarded only the recovery kind, and cross-review R-008
+    /// showed three ways round it with a working model of the checks:
+    ///
+    ///   - `transferring -> cancelled` is an ORDINARY change the table allows,
+    ///     so a job could be cancelled while an upload was still unanswered and
+    ///     the record read as perfectly valid.
+    ///   - Recovery could hop to `committing` — not an ending, so unguarded —
+    ///     and then take the ordinary step to `committed`, which was not checked
+    ///     at all.
+    ///   - A record consisting of nothing but "recovery: queued -> committed"
+    ///     read as a finished job. Nothing was ever sent, and the file was
+    ///     recorded as delivered.
+    ///
+    /// A check that only covers the honest route is not a check.
+    private static func problemsWithAStateChange(
+        from: TransferState, to: TransferState, reason: String, wasRecovery: Bool,
+        journalWasIn expected: TransferState?, unanswered open: [String: String],
+        anythingSucceeded: Bool
+    ) -> [String] {
+        var problems: [String] = []
+        let what = wasRecovery ? "recovery" : "transition"
+
+        if expected == nil, from != .queued {
+            problems.append("the first \(what) starts in \(from), but a job begins in queued")
+        }
+        if let expected, expected != from {
+            problems.append("\(what) from \(from) but the journal was in \(expected)")
+        }
+        // Recovery is allowed to jump, because that is what recovery is for. The
+        // ordinary kind is not.
+        if !wasRecovery, !from.canTransition(to: to) {
+            problems.append("illegal transition \(from) -> \(to) (\(reason))")
+        }
+
+        let isAnEnding = to == .committed || to == .terminalFailure || to == .cancelled
+        if isAnEnding, !open.isEmpty {
+            // Saying a job finished, failed for good, or was cancelled while
+            // nobody knows what the destination did closes the record on a
+            // question that was never asked. It is the exact dishonesty §66
+            // exists to prevent, and §168 forbids acting on it.
+            problems.append(
+                "moved to \(to) while \(open.values.sorted().joined(separator: ", ")) "
+                + "was still unanswered (\(reason)) — an ending cannot be recorded before "
+                + "the destination has been asked what it holds")
+        }
+        if to == .committed, !anythingSucceeded {
+            // "Finished" has to mean something happened. Without this, a record
+            // containing only a jump to committed read as a delivered file that
+            // was never sent.
+            problems.append(
+                "moved to committed although nothing was ever reported as having worked "
+                + "(\(reason)) — a file cannot be recorded as delivered if it was never sent")
         }
         return problems
     }

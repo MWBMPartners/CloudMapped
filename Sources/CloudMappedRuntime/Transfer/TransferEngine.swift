@@ -53,6 +53,7 @@ public enum TransferFailure: Error, Sendable, CustomStringConvertible {
     case setAsideForAPerson(String)
     case providerRefused(ProviderError)
     case whatArrivedIsNotWhatWasSent(String)
+    case notCheckedWellEnough(asked: VerificationLevel, achieved: VerificationLevel)
 
     public var description: String {
         switch self {
@@ -64,6 +65,10 @@ public enum TransferFailure: Error, Sendable, CustomStringConvertible {
             "the destination refused: \(error)"
         case let .whatArrivedIsNotWhatWasSent(detail):
             "what arrived is not what was sent: \(detail)"
+        case let .notCheckedWellEnough(asked, achieved):
+            "this job asked for \(asked.rawValue) checking but only \(achieved.rawValue) was "
+            + "possible, so it is not recorded as finished. Saying a file is safely stored on "
+            + "weaker evidence than was asked for is a promise CloudMapped cannot keep."
         }
     }
 
@@ -71,7 +76,8 @@ public enum TransferFailure: Error, Sendable, CustomStringConvertible {
     public var needsAPerson: Bool {
         switch self {
         case .setAsideForAPerson: true
-        case .refusedBeforeStarting, .providerRefused, .whatArrivedIsNotWhatWasSent: false
+        case .refusedBeforeStarting, .providerRefused, .whatArrivedIsNotWhatWasSent,
+             .notCheckedWellEnough: false
         }
     }
 }
@@ -85,6 +91,10 @@ public struct TransferPrecondition: Sendable {
     public let capability: CapabilityDecision
     public let sourceIsStable: Bool
     public let sourceSizeBytes: Int64?
+    /// A fingerprint of what is being sent, when one has been computed. This is
+    /// what makes strong checking possible at all, both after the upload and
+    /// after an interruption.
+    public let sourceChecksum: String?
     public let destinationCredentialsAvailable: Bool
     public let providerLimitBytes: Int64?
     public let destinationAvailableBytes: Int64?
@@ -94,6 +104,7 @@ public struct TransferPrecondition: Sendable {
         capability: CapabilityDecision,
         sourceIsStable: Bool,
         sourceSizeBytes: Int64?,
+        sourceChecksum: String? = nil,
         destinationCredentialsAvailable: Bool = true,
         providerLimitBytes: Int64? = nil,
         destinationAvailableBytes: Int64? = nil,
@@ -102,6 +113,7 @@ public struct TransferPrecondition: Sendable {
         self.capability = capability
         self.sourceIsStable = sourceIsStable
         self.sourceSizeBytes = sourceSizeBytes
+        self.sourceChecksum = sourceChecksum
         self.destinationCredentialsAvailable = destinationCredentialsAvailable
         self.providerLimitBytes = providerLimitBytes
         self.destinationAvailableBytes = destinationAvailableBytes
@@ -195,20 +207,73 @@ public struct TransferEngine: Sendable {
         // ---- 3. Check what arrived --------------------------------------
         try await journal.transition(to: .finalising, reason: "the destination accepted it")
         try await journal.transition(to: .verifying, reason: "checking what arrived")
-
-        if let expected = precondition.sourceSizeBytes, let actual = item.sizeInBytes,
-           expected != actual {
-            try await journal.transition(
-                to: .retryableFailure,
-                reason: "sent \(expected) bytes but the destination holds \(actual)")
-            throw TransferFailure.whatArrivedIsNotWhatWasSent(
-                "sent \(expected) bytes but the destination holds \(actual)")
-        }
+        try await checkWhatArrived(item, against: precondition, for: job, journal: journal)
 
         // ---- 4. Call it done --------------------------------------------
         try await journal.transition(to: .committing, reason: "recording it as finished")
         try await journal.transition(to: .committed, reason: "finished")
         return TransferOutcome(item: item, finalState: .committed, setAsideBecause: nil)
+    }
+
+    /// Compares what the destination now holds against what was sent, to the
+    /// standard the job asked for.
+    ///
+    /// Both the ordinary path and the recovery path go through here. An earlier
+    /// version checked only the size, only on the ordinary path, and only when
+    /// both sizes happened to be known — so a job asking for the content to be
+    /// checked against a fingerprint could commit having compared nothing at
+    /// all, and a resend was committed with no check whatsoever. Cross-review
+    /// R-008.
+    private func checkWhatArrived(
+        _ item: RemoteItem,
+        against precondition: TransferPrecondition,
+        for job: TransferJob,
+        journal: JobJournal
+    ) async throws {
+        // A mismatch is a mismatch whatever standard was asked for.
+        if let expected = precondition.sourceSizeBytes, let actual = item.sizeInBytes,
+           expected != actual {
+            let why = "sent \(expected) bytes but the destination holds \(actual)"
+            try await journal.transition(to: .retryableFailure, reason: why)
+            throw TransferFailure.whatArrivedIsNotWhatWasSent(why)
+        }
+        if let expected = precondition.sourceChecksum, let actual = item.remoteChecksum,
+           expected != actual {
+            let why = "the destination's fingerprint of what it stored does not match what was sent"
+            try await journal.transition(to: .retryableFailure, reason: why)
+            throw TransferFailure.whatArrivedIsNotWhatWasSent(why)
+        }
+
+        let achieved = Self.evidenceGathered(about: item, given: precondition)
+        guard job.isVerificationSufficient(achieved) else {
+            let why = "asked for \(job.requestedVerification.rawValue) checking but only "
+                + "\(achieved.rawValue) was possible"
+            try await journal.transition(to: .retryableFailure, reason: why)
+            throw TransferFailure.notCheckedWellEnough(
+                asked: job.requestedVerification, achieved: achieved)
+        }
+    }
+
+    /// How strong the evidence actually is that the right thing arrived.
+    ///
+    /// §70's evidence types are not interchangeable. A matching length says
+    /// almost nothing — two different files of the same size look identical by
+    /// it. The service's own marker is its opinion about its own storage. Only a
+    /// fingerprint computed over the content says the bytes are the bytes.
+    static func evidenceGathered(
+        about item: RemoteItem, given precondition: TransferPrecondition
+    ) -> VerificationLevel {
+        if let expected = precondition.sourceChecksum, item.remoteChecksum == expected {
+            return .strong
+        }
+        if item.contentGeneration != nil { return .standard }
+        if let expected = precondition.sourceSizeBytes, item.sizeInBytes == expected {
+            return .basic
+        }
+        // Nothing could be compared at all. `.automatic` is the weakest thing
+        // the vocabulary can say, and saying it honestly is better than
+        // pretending to `.basic` on no evidence.
+        return .automatic
     }
 
     /// Picks up a job that was interrupted, having first asked the destination
@@ -226,47 +291,99 @@ public struct TransferEngine: Sendable {
         job: TransferJob,
         journal: JobJournal,
         expected: ExpectedDestination,
-        expectedSizeBytes: Int64?,
-        expectedChecksum: String? = nil,
+        precondition: TransferPrecondition,
         using provider: any StorageProvider,
+        acceptingTheRiskOfASecondCopy: Bool = false,
         thenSending resend: (@Sendable () async throws -> RemoteItem)? = nil
     ) async throws -> TransferOutcome {
 
         guard let loose = await journal.unresolvedOperation else {
-            // Nothing was left hanging. Whatever state the job is in, it got
-            // there cleanly.
-            let state = await journal.state
-            return TransferOutcome(item: nil, finalState: state, setAsideBecause: nil)
+            // Nothing was left hanging, but that does not mean there is nothing
+            // to do. A machine can die AFTER an upload's outcome is safely
+            // recorded and BEFORE the job is walked forward to finished — and an
+            // earlier version simply reported the state back and changed
+            // nothing, so the job sat half-done for ever with no way to move it
+            // on. Cross-review R-008.
+            return try await carryOnFromWhereItStopped(
+                job: job, journal: journal, expected: expected,
+                precondition: precondition, using: provider)
         }
 
         let decision = await TransferReconciliation.decide(
-            expected: expected, expectedSizeBytes: expectedSizeBytes,
-            expectedChecksum: expectedChecksum, asking: provider)
+            expected: expected,
+            expectedSizeBytes: precondition.sourceSizeBytes,
+            expectedChecksum: precondition.sourceChecksum,
+            acceptableEvidence: job.requestedVerification,
+            asking: provider)
 
         switch decision {
         case let .alreadyFinished(id):
             // It got there after all. The record is corrected to say so, and
             // nothing is sent again.
             try await journal.resolveOutstanding(
-                as: .succeeded,
+                loose, as: .succeeded,
                 because: "the destination confirms \(id) is there and matches what was sent")
             try await journal.recoveryTransition(
                 to: .committed, reason: "the file was already at the destination")
             let found = try? await provider.describe(id)
             return TransferOutcome(item: found ?? nil, finalState: .committed, setAsideBecause: nil)
 
-        case let .safeToSendAgain(why):
+        case let .safeToSendAgain(why, risk):
+            // SENDING AGAIN IS NOT AUTOMATICALLY SAFE, even though nothing is
+            // there right now.
+            //
+            // "Nothing is there" is an answer from a service at a moment in
+            // time. The request that never answered could still be on its way.
+            // Where the file goes to a place we chose, a late arrival simply
+            // rewrites the same place and no harm is done. Where the service
+            // gives every upload its own identity, a late arrival means two
+            // files — so that case needs somebody to have decided the risk is
+            // acceptable, rather than the engine deciding for them.
+            if risk == .couldLeaveTwoCopies, !acceptingTheRiskOfASecondCopy {
+                try await journal.recoveryTransition(
+                    to: .retryableFailure,
+                    reason: "nothing is there, but this service gives every upload its own "
+                        + "identity, so sending again could leave two copies if the original "
+                        + "arrives late")
+                return TransferOutcome(
+                    item: nil, finalState: .retryableFailure,
+                    setAsideBecause: "sending again could leave two copies: \(why)")
+            }
+
             try await journal.resolveOutstanding(
-                as: .failed, because: "the destination confirms nothing arrived: \(why)")
+                loose, as: .failed,
+                because: "the destination confirms nothing arrived: \(why)")
             guard let resend else {
                 try await journal.recoveryTransition(
                     to: .retryableFailure, reason: "nothing arrived; ready to send again")
                 return TransferOutcome(item: nil, finalState: .retryableFailure, setAsideBecause: nil)
             }
             try await journal.recoveryTransition(to: .transferring, reason: "sending again")
-            let item = try await journal.attempting("\(loose) (again)") { try await resend() }
+
+            let item: RemoteItem
+            do {
+                item = try await journal.attempting("\(loose) (again)") { try await resend() }
+            } catch let refusal as ProviderError {
+                // A REFUSAL BECAUSE SOMETHING IS ALREADY THERE IS GOOD NEWS.
+                //
+                // It means the original request landed between our looking and
+                // our sending — and that the send was protected against writing
+                // over it. That is the eventual-consistency case, answered by
+                // the destination itself rather than by a guess.
+                guard case .conflict = refusal else { throw refusal }
+                try await journal.recoveryTransition(
+                    to: .committing,
+                    reason: "sending again was refused because the file is already there, so "
+                        + "the original request arrived after all")
+                try await journal.transition(to: .committed, reason: "finished")
+                return TransferOutcome(item: nil, finalState: .committed, setAsideBecause: nil)
+            }
+
             try await journal.transition(to: .finalising, reason: "the destination accepted it")
             try await journal.transition(to: .verifying, reason: "checking what arrived")
+            // The SAME check as the ordinary path. An earlier version walked a
+            // resend straight through to finished without comparing anything.
+            try await checkWhatArrived(item, against: precondition, for: job, journal: journal)
             try await journal.transition(to: .committing, reason: "recording it as finished")
             try await journal.transition(to: .committed, reason: "finished")
             return TransferOutcome(item: item, finalState: .committed, setAsideBecause: nil)
@@ -284,7 +401,65 @@ public struct TransferEngine: Sendable {
                 item: nil, finalState: .retryableFailure, setAsideBecause: why)
 
         case .nothingWasOutstanding:
-            let state = await journal.state
+            return try await carryOnFromWhereItStopped(
+                job: job, journal: journal, expected: expected,
+                precondition: precondition, using: provider)
+        }
+    }
+
+    /// Picks up a job that stopped part-way with nothing left unanswered.
+    ///
+    /// This happens when a machine dies between recording an upload's outcome
+    /// and walking the job forward to finished. There is no uncertainty about
+    /// what the destination did — the record says — but the job is stuck in the
+    /// middle, and nothing was moving it on.
+    private func carryOnFromWhereItStopped(
+        job: TransferJob,
+        journal: JobJournal,
+        expected: ExpectedDestination,
+        precondition: TransferPrecondition,
+        using provider: any StorageProvider
+    ) async throws -> TransferOutcome {
+        let state = await journal.state
+        guard !state.isTerminal else {
+            return TransferOutcome(item: nil, finalState: state, setAsideBecause: nil)
+        }
+        // Before finishing, still ask the destination. The record says the
+        // upload worked; it does not say the file is still there, and a job
+        // resumed days later must not take that on trust.
+        let decision = await TransferReconciliation.decide(
+            expected: expected,
+            expectedSizeBytes: precondition.sourceSizeBytes,
+            expectedChecksum: precondition.sourceChecksum,
+            acceptableEvidence: job.requestedVerification,
+            asking: provider)
+
+        switch decision {
+        case let .alreadyFinished(id):
+            let found = try? await provider.describe(id)
+            try await journal.recoveryTransition(
+                to: .committed,
+                reason: "the record says the upload worked and the destination agrees the "
+                    + "file is there and matches")
+            return TransferOutcome(item: found ?? nil, finalState: .committed, setAsideBecause: nil)
+
+        case let .safeToSendAgain(why, _):
+            // The record says it worked, and the destination says it is not
+            // there. Something removed it, or the record is wrong. Either way
+            // this is not a case for quietly sending it again.
+            try await journal.recoveryTransition(
+                to: .retryableFailure,
+                reason: "the record says this worked but the destination disagrees (\(why))")
+            return TransferOutcome(
+                item: nil, finalState: .retryableFailure,
+                setAsideBecause: "the record and the destination disagree: \(why)")
+
+        case let .setAsideForAPerson(why):
+            try await journal.recoveryTransition(
+                to: .retryableFailure, reason: "needs a person: \(why)")
+            return TransferOutcome(item: nil, finalState: .retryableFailure, setAsideBecause: why)
+
+        case .nothingWasOutstanding:
             return TransferOutcome(item: nil, finalState: state, setAsideBecause: nil)
         }
     }
