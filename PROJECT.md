@@ -226,7 +226,11 @@ considered.
 The desktop application is a window saying the product is not built yet. No
 Finder integration, no sync, no downloads through the engine, no quarantine as a
 durable state, no circuit breaker, no resume of a part-completed transfer.
-**SFTP is not started** — the dependency decision is being researched now.
+**SFTP is not started, and is now blocked on two owner decisions** — OG-10 (must
+RSA-only servers be reachable?) and OG-11 (accept a first external dependency at
+the security-critical layer?). The research is finished and [ADR-0016](docs/adr/0016-sftp-natively-in-swift.md)
+records it; the answer is to write SFTP natively in Swift on Apple's
+`swift-nio-ssh`, and neither gate may be guessed.
 Bunkr is blocked on **OG-5**. Nothing has been signed, notarised or released.
 
 ### Cross-model review is earning its keep
@@ -298,6 +302,8 @@ Carrying §258's list plus gates the survey exposed. **Do not guess these.**
 | **OG-7** | Apple Developer Team ID | Not yet supplied. Does not block scaffolding; blocks any real signing or notarisation. | Signing (§128) |
 | **OG-8** | Runtime / Integration SDK licence | Deferred from D-001; commercial decision per §258. | SDK distribution (§17) |
 | **OG-9** | Pricing, plan names, billing provider | §258 — undecided. RevenueCat is a candidate to be abstracted behind an adapter (§143). | Licensing (§140–§144) |
+| **OG-10** | Must CloudMapped reach **RSA-only** SFTP servers? | Apple's `swift-nio-ssh` supports Ed25519 and ECDSA and **no RSA at all**, so a server presenting an RSA host key cannot be reached and a user whose only key is RSA cannot sign in. Nothing in the research could size that population — it depends entirely on who the product is for, which is a promise about the product rather than an engineering detail. The libraries that *do* support RSA are precisely the ones rejected on security grounds. [Issue #64](https://github.com/MWBMPartners/CloudMapped/issues/64), [ADR-0016](docs/adr/0016-sftp-natively-in-swift.md) | The SFTP provider (§31, #55) |
+| **OG-11** | Accept `swift-nio-ssh` as the **first external dependency**, at 0.x, at the security-critical layer | `Package.swift` declares **zero** dependencies today. This one would carry the encryption and the user's credentials, and has been at 0.x for seven years with no public long-term-support statement — though Apple fixed a reported flaw and released the fix the same day. The licence is clean (Apache-2.0) so no legal question arises; the **maintenance** commitment is what needs accepting, and rule 7 puts that with the owner. [Issue #65](https://github.com/MWBMPartners/CloudMapped/issues/65), [ADR-0016](docs/adr/0016-sftp-natively-in-swift.md) | The SFTP provider (§31, #55) |
 
 Settled inputs: bundle identifier prefix `ltd.mwbmpartners.cloudmapped`
 (extensions `.fileprovider`, `.agent`, `.service`).

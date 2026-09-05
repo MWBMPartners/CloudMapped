@@ -296,8 +296,17 @@ This is the sharpest architectural constraint in the whole design, and it is for
 | **File Provider extension** | Yes, mandatory. | **Never.** | Native Swift only. |
 | **User Session Agent** | Yes. | No. | Native Swift only. |
 | **Background Transfer Service** | Distribution-dependent. | Only in Direct-distribution builds. | Native Swift always; `RcloneExecutor` permitted only here, only in Direct builds. |
-| **CLI (Mode C)** | Not sandboxed. | Yes, subject to the same binary-trust rules. | Native Swift always; rclone where the build includes it. |
-| **Embedded runtime in a host application (Mode A)** | Inherits the host's sandbox status. | Only if the host is unsandboxed and has opted in. | Native Swift is the only universally available set. |
+| **CLI (Mode C)** | Not sandboxed. | **No** — asks the Transfer Service to run rclone. | Native Swift in-process; rclone only via the Service. |
+| **Embedded runtime in a host application (Mode A)** | Inherits the host's sandbox status. | **No** — asks the Transfer Service to run rclone. | Native Swift is the only universally available set. |
+
+> **Corrected 2026-09-05.** These two rows previously said the CLI and an
+> opted-in host *may* spawn a subprocess. [ADR-0008](adr/0008-subprocess-boundary-and-sandboxing.md)
+> says they may not, `PROJECT.md`'s D-007 row says the same, and ADR-0008 itself
+> records having been corrected on precisely this point — this document was not
+> updated to match. Anybody planning from the old rows would have built a second
+> place that supervises a child process, drains its output, notices when it
+> stalls, cleans up after it and holds resolved credentials while it runs. One
+> place owning that is the whole reason for the rule.
 
 **Native Swift executors are the default everywhere.** rclone is an optimisation available in one process in one distribution channel, never a dependency. The platform must be fully functional with `RcloneExecutor` compiled out entirely.
 

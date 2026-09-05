@@ -45,13 +45,17 @@ keeps file identities between runs. 300 tests, CI green.
 
 ## NEXT
 
-1. **#55 SFTP** — decide native Swift versus `scp` first; D-007 confines
-   subprocesses to the Transfer Service, so native is strongly preferred.
-2. Act on cross-model review R-007 of the persistence layer (queued).
-3. The transfer engine: wire the journal, the register of transfers and the S3
-   provider together so an interrupted upload can actually be resumed.
-4. Requesting checksums on multi-part uploads, so a large file gets the same
-   end-to-end verification a small one now has.
+1. **#55 SFTP** — blocked on **OG-10** and **OG-11**. Everything preparatory can
+   proceed: the contract gaps (#66), the conformance page ceiling (#67), the
+   Keychain fix (#68).
+2. **#59** — multipart, resume and move as callable operations. SFTP resumes by
+   byte offset and S3 by part number, so an API shaped around one will fit the
+   other badly; design it with both in the room.
+3. **#63** — checksums on multi-part uploads, so a large file gets the same
+   end-to-end verification a small one now has. This also unlocks resuming a
+   download from S3, which today requires a fingerprint that S3 rarely supplies.
+4. Multipart session adoption on recovery, so an interrupted large upload
+   continues rather than starting again.
 
 **Needs one manual action from the owner:** create any page once at
 <https://github.com/MWBMPartners/CloudMapped/wiki>, then
@@ -62,7 +66,14 @@ for a wiki's first page (#17).
 
 OG-1 Sparkle feed URL · OG-2 intAppsAPI sequencing · OG-3 tier-3 schema ·
 OG-4 Service deployment model · OG-5 **Bunkr scope + ToS** · OG-6 App Group id ·
-OG-7 **Apple Team ID** · OG-8 SDK licence · OG-9 pricing.
+OG-7 **Apple Team ID** · OG-8 SDK licence · OG-9 pricing ·
+**OG-10 must RSA-only SFTP servers be reachable?** ·
+**OG-11 accept `swift-nio-ssh` as the first external dependency?**
+
+**OG-10 and OG-11 are new and they block SFTP.** The research is done and
+[ADR-0016](docs/adr/0016-sftp-natively-in-swift.md) records it: write SFTP
+natively in Swift on Apple's `swift-nio-ssh`, seeding the message layer from
+Citadel's MIT-licensed code. Neither gate may be guessed.
 All are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
 
 ## Decisions

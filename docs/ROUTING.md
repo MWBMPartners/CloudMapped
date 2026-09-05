@@ -204,7 +204,7 @@ If no route can produce the requested evidence — for example, Maximum read-bac
 | `RsyncExecutor` | Route 3, SFTP with authorised remote execution only. | Section 7.4. A subprocess, and §103 forbids bundling rsync without a current legal and security review. |
 | `PeerToPeerExecutor` | Route 4. | Roadmap (§91). |
 | `RelayExecutor` | Route 5. | Roadmap — no relay service exists (section 12). |
-| `RcloneExecutor` | Routes 1, 2 and 6 for providers where it is the better implementation. | An optimisation, never a dependency. Permitted **only** in the Background Transfer Service, **only** in Direct-distribution builds, and in the CLI (D-007). |
+| `RcloneExecutor` | Routes 1, 2 and 6 for providers where it is the better implementation. | An optimisation, never a dependency. Permitted **only** in the Background Transfer Service, **only** in Direct-distribution builds. The CLI does not run it; it asks the Service to (D-007, corrected 2026-09-05). |
 
 ### 6.2 Executor availability is a capability input, not an afterthought
 
