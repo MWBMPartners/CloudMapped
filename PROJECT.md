@@ -181,41 +181,34 @@ Tracking §233–§245. Only Foundation is in flight.
 
 *(overwritten on every update, never appended)*
 
-**2026-09-05.** Foundation substantially complete on `working/foundation`,
-pushed, **CI green on first run**. No product code written yet, deliberately —
-§232 requires the documentation baseline first and §259 puts deep provider work
-last.
+**2026-09-05.** **Foundation is complete** except for two things outside the
+project's control: the nine open gates, and one manual step only the owner can
+take (creating the GitHub wiki's first page — GitHub has no API for it).
 
-§259 steps 1–17 are done or in hand. Landed: the brief preserved verbatim in
-`.claude/` and `.openai/` with checksums *and a CI gate that enforces §185
-immutability*; `.gitignore` hardened per §204; `.dev-team/config.yml` pinning
-the plugin's run base to `alpha`; this living plan; the §188/§232 documentation
-set; thirteen ADRs establishing a convention no sibling repository has; the
-`.claude/` agent context set; a `governance` workflow with plan-integrity and
-SHA-only action-pin gates, both negative-tested; four-tier Dependabot; issue and
-PR templates; and the GitHub state — 44 labels, 13 milestones mapping §233–§245,
-53 issues including one per open gate, Project #15, and branch protection on
-`main` and `release-candidate`.
+Twenty-two Foundation issues closed. Landed: the brief preserved verbatim with a
+CI gate enforcing §185 immutability; the §188 documentation set; fifteen ADRs;
+the `.claude/` agent context; four CI workflows — governance, swift, security
+and security-backport — all green; 44 labels, 13 milestones and a project board.
 
-Two cross-LLM reviews under §249: **R-001 complete** — 14 findings, 12 confirmed
-against real code and fixed, 2 areas confirmed clean. R-002 of the ADR set is
-running. Dispositions in `.openai/REVIEW_LOG.md`.
+**Product code is real and tested.** `CloudMappedCore` carries the §36
+capability intersection, the §65 fourteen-state journal with replay, §230's type
+vocabulary, §64's preflight and the §20 receipt. `CloudMappedRuntime` adds the
+platform capability layer, the migration planner, a SQLite store with WAL and
+§156 corruption handling, and a crash-consistent append-only journal store.
+`CloudMappedTestSupport` provides §231's deterministic MockProvider, all seven
+of §152's hostile providers, and §151's capability-aware conformance suite.
 
-Product code has now started, and the platform builds and tests green in CI on
-`macos-15` targeting `arm64-apple-macosx15.0` — so the D-006 floor is honoured
-in fact, not just declared. Landed: the §36 capability intersection with all
-four of its rules tested, the §65 fourteen-state transfer journal with its
-structural invariants pinned, and §13's independent version axes. **23 tests,
-0 failures.** ADR-0013's boundary is now a real CI gate: `swift build` compiles
-the platform with no application target present, and a structural guard beside
-it was negative-tested.
+**Phase 1 has begun** under D-009: AWS Signature V4 verified against AWS's own
+published vectors, the S3 request builder, classified error mapping and the
+multipart planner — all testable without a network.
 
-Still open in Foundation: the XcodeGen skeleton (blocked locally — XcodeGen is
-not installed), the remaining §230 types, MockProvider, persistence, secret
-scanning, the security backport workflow, and the Wiki decision. All are GitHub
-issues.
+**225 tests, 0 failures**, green on `macos-15` targeting `arm64-apple-macosx15.0`.
 
----
+**Five cross-model reviews** (§249) have run, raising 91 findings between them.
+Every one was validated against the repository before being acted on (§251).
+They have twice found a decision that was right for a reason that was wrong, and
+once found that a component silently defeated the guarantee it existed to
+provide. Dispositions are in `.openai/REVIEW_LOG.md`.
 
 ## Decision log
 

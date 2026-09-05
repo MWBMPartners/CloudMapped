@@ -5,7 +5,7 @@
 **Goal:** Foundation stage (§233) — governance, documentation, ADRs, CI and
 GitHub state, before any product code. §259 puts deep provider work last.
 
-**Status:** Foundation documentation and governance complete. Pushed; CI green.
+**Status:** **Foundation complete** (22 issues closed). Phase 1 begun. CI green.
 
 ## Done
 
@@ -35,13 +35,13 @@ GitHub state, before any product code. §259 puts deep provider work last.
 
 ## NEXT
 
-1. **#20 MockProvider** (§231) — must model an upload-only, no-rename,
-   no-delete, no-checksum shape, not just a well-behaved one. D-009 makes this
-   the guard against S3's assumptions leaking into the model.
-2. **#19 remaining §230 types** — endpoints, provider manifest, receipts.
-3. **#54 S3** then **#55 SFTP** — the first real providers (D-009).
-4. Secret scanning (#14, gitleaks pinned to a verified checksum) and the
-   security backport workflow (#15).
+1. **#54 S3 transport** — URLSession layer, multipart execution, streaming
+   download with ranges, then the §151 conformance run. Signing, request
+   building, error mapping and multipart planning are done and tested offline.
+2. **#55 SFTP** — decide native Swift versus `scp` first; D-007 confines
+   subprocesses to the Transfer Service, so native is strongly preferred.
+3. §155 entity tables on the SQLite store; wire the journal store to it.
+4. Act on Codex review R-005 of the S3 and persistence code.
 
 **Needs one manual action from the owner:** create any page once at
 <https://github.com/MWBMPartners/CloudMapped/wiki>, then
