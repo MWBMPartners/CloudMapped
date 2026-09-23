@@ -13,8 +13,9 @@ This is the owner's standing preference and it applies to **everything** —
 replies in chat, code comments, commit messages, pull request text, issue text,
 and documentation.
 
-Write the way you would explain something to a capable colleague who does not
-work on this particular system.
+**No technical jargon** when reporting back or explaining — it confuses even
+technically skilled people. Write the way you would explain something to a
+capable colleague who does not work on this particular system.
 
 - Use ordinary words. Say "a number that only ever counts upward and never
   resets", not "a monotonically increasing counter".
@@ -40,6 +41,27 @@ Say what is finished, what is not, what you did not check, and what went wrong.
 
 "I could not test this because there is no database on this machine" is a good
 answer. Implying something was verified when it was not is not.
+
+---
+
+## Rule 2a: the owner's standing rules apply to you too
+
+The owner's rules for how work is run are in
+[`.claude/standing-directives.md`](.claude/standing-directives.md), and the
+after-every-task checklist is in
+[`.claude/standing-tasks.md`](.claude/standing-tasks.md). They are written for
+any AI assistant, not just Claude, and they bind you in the same way. The ones
+most likely to matter to you:
+
+- **Keep `HANDOFF.md` current as you go.** Any assistant may be asked to pick up
+  from it cold, with no chat history.
+- **Standing in for Claude Code?** If you were handed this work because the main
+  assistant ran out or was unavailable, read `HANDOFF.md`, carry on, keep it
+  current, and say in each commit which tool did the work. A full review by the
+  main assistant is owed when it is back.
+- **Review until clean.** Fix each real finding, review again, repeat until a
+  review finds nothing.
+- **One working branch, no new pull requests.**
 
 ---
 

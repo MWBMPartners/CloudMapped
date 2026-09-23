@@ -63,6 +63,13 @@ a stale memory is worse than none.
 - Swift 6.3.3; the machine runs macOS 26.6, well above the macOS 15 floor
   (D-006) — so a macOS 15 target builds, but nothing here proves it *runs* on 15.
 
+- **A cloud session (claude.ai/code) is not the Mac.** It runs on Linux with no
+  Swift toolchain and no `codex` command (checked 2026-09-23: `which swift codex`
+  finds neither). It can edit, commit, push and read CI, but it **cannot build,
+  run the tests or run a Codex review**. Code work done there is unverified
+  until CI or the Mac runs it — say so. Its `~` is also throwaway, so device-wide
+  settings must be installed on the Mac (`scripts/device-rules/install.sh`).
+
 ## The estate
 
 - **MeedyaSuite-core has zero storage or cloud code.** Its `providers` module is

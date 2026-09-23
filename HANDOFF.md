@@ -1,116 +1,103 @@
 # CloudMapped — handoff
 
-**Updated:** 2026-09-05 · **Branch:** `working/foundation` (tracks `origin/alpha`, pushed, CI green)
+**Updated:** 2026-09-23, about 21:30 UK time · **Branch:** `working/foundation`
+(ahead of `alpha`, all pushed; latest code commit `3a0ff16` is green in
+CI) · **Written by:** Claude Code, in a cloud session.
 
-**Goal:** Foundation stage (§233) — governance, documentation, ADRs, CI and
-GitHub state, before any product code. §259 puts deep provider work last.
+## How to resume in a fresh session
 
-**Status:** Foundation complete. Phase 1 well under way. **577 tests, 0
-failures**, all four CI workflows green.
+Paste this as the first message:
 
-S3 is a complete provider passing the shared conformance suite. The transfer
-engine survives being interrupted at any point — write-ahead record, four honest
-answers to "what happened?", and deletion deliberately absent from the list
-except where proven. A startup sweep resolves what was unfinished. One owner at
-a time per job. Rules for trying again, and for easing off a service having a
-bad time. Downloads carry on from where they stopped — but only when the result
-can be proven afterwards. Uncertainty has somewhere to go other than a guess.
+> Read `HANDOFF.md`, then `.claude/standing-directives.md` and
+> `.claude/standing-tasks.md`, and carry on from "Next".
 
-**SFTP is now a complete provider too**, passing the same shared suite, and it
-is the only one driven against a real server — Apple's own, on this machine, over
-a pipe. Written natively in Swift on `swift-nio-ssh`, the project's first and
-only outside dependency, pinned exactly (D-011, D-012).
+Then read `PROJECT.md` (the living plan) before anything substantial. The rules
+in `.claude/CLAUDE.md` load automatically.
 
-That real server earned its keep. Cross-model review R-011 used it to show that
-a shortcut part way along a path escaped the folder the user chose: the old check
-read the TEXT of the path, and text is not where an operation lands. Eighteen
-findings, all accepted. Two cannot be closed inside version 3 of the protocol and
-are recorded as known limits (#71, #72) rather than described as fixed.
+## Where things stand
 
-## Done
+**No product code has changed since 2026-09-05.** The last session (today) only
+updated the owner's standing rules and this handoff — see "Done today".
 
-- **§184 preservation** — brief preserved byte-exact in `.claude/` and
-  `.openai/`, sha256 recorded, and CI now *enforces* it cannot be edited (§185).
-- **Governance** — `.gitignore` hardened (§204); `.dev-team/config.yml` pins the
-  plugin's run base to `alpha`, which otherwise would have targeted `main`
-  directly and bypassed §194.
-- **`PROJECT.md`** — living plan (§186) with decisions D-001…D-008 and open
-  gates OG-1…OG-9.
-- **Docs** — all 25 of the §188 set in `docs/`, grounded in a verified 9-agent
-  survey of the sibling estate rather than the brief's assumptions.
-- **ADRs** — 13 records in `docs/adr/` (§189). New convention for the estate.
-- **`.claude/`** — `CLAUDE.md`, `MEMORY.md`, standing directives and tasks.
-- **CI** — plan-immutability gate, SHA-only action pins (negative-tested),
-  4-tier Dependabot, issue/PR templates.
-- **GitHub** — 44 labels, 13 milestones, 53 issues, Project #15, branch
-  protection on `main` and `release-candidate`.
-- **Cross-LLM review (§249)** — R-001 (14 findings, 12 fixed) and R-002 (23
-  findings, all accepted) complete, with corrections swept through every
-  affected document. See `.openai/REVIEW_LOG.md`.
-- **Code** — `CloudMappedCore` builds and tests green in CI: §36 capability
-  intersection, §65 fourteen-state journal, §13 version axes. 23 tests.
-- **App** — `project.yml` generates and builds unsigned in CI; `minos 15.0`
-  verified in the binary. No App Group (OG-6) and no Team ID (OG-7), by design.
-- **D-009** — S3 and SFTP ship before Bunkr; roadmap restructured to match.
-- **#54 S3 is done** — a complete provider passing §151's conformance suite
-  (11 demonstrated, 1 correctly refused, 0 failures), plus a pretend S3 that
-  speaks the real protocol so the whole thing runs offline on every commit.
-  Reviewed as R-006: fifteen defects found, all fixed. **Never run against a
-  real bucket.**
-- **§155, first three tables** — accounts, files and folders, and a register of
-  transfers. File identities now survive the app closing, which is what stops a
-  rename looking like a delete plus a fresh upload.
+- **Platform library:** builds; **577 tests, 0 failures** on the Mac and in CI.
+  Transfer engine survives interruption at any point, sorts out unfinished work
+  on startup, one owner per job, eases off a struggling service.
+- **S3:** complete, passes the shared test suite every provider must pass.
+  **Never run against a real S3 bucket** — only a strict pretend one.
+- **SFTP:** complete, passes the same suite, and runs against Apple's own SFTP
+  server on the Mac on every test run. **Never run over a real network.** Two
+  known limits of the protocol are tracked, not claimed fixed (#71, #72).
+- **Database:** keeps file identities between runs (3 of the 17 record kinds).
+- **Desktop app:** only a window saying the product is not built yet.
+- **Nothing signed, notarised or released.** Notarisation needs one
+  app-specific password (#70).
 
-## NEXT
+## Next — in this order
 
-1. **#72 sweep up part-finished uploads.** R-011's fix stopped an unknown
-   outcome deleting a finished temporary file — right, and it means `.part`
-   files now accumulate on purpose. They need the same reconciliation the
-   transfer engine already does, not a tidier that deletes by age.
-2. **#74 run both providers against a real service over a real network.**
-   Neither ever has. S3 has never touched a real bucket; SFTP has only ever
-   spoken to a server on this machine down a pipe. Until this exists, no claim
-   that either "works" should be made without that qualification.
-3. **#73 keepalive**, so a long transfer over a quiet connection is not dropped
-   — every avoidable drop turns into a reconciliation rather than a retry.
-2. **#59** — multipart, resume and move as callable operations. SFTP resumes by
-   byte offset and S3 by part number, so an API shaped around one will fit the
-   other badly; design it with both in the room.
-3. **#63** — checksums on multi-part uploads, so a large file gets the same
-   end-to-end verification a small one now has. This also unlocks resuming a
-   download from S3, which today requires a fingerprint that S3 rarely supplies.
-4. Multipart session adoption on recovery, so an interrupted large upload
-   continues rather than starting again.
+1. **Codex review due at 00:08 (owner's timing).** Scope: everything since the
+   last review, including today's rule changes. Fix real findings, review
+   again, repeat until clean; record in `.openai/REVIEW_LOG.md`. Still pending
+   from before: **R-004** (the 25 documents in `docs/`) and **R-012** (the
+   transfer engine once it drives a real provider end to end).
+2. **Full documentation sweep** (standing directive 7), queued not started:
+   every `.md`, in-app help, `.claude/`, `.openai/`, wiki source. No API or
+   web-based part exists yet, so no OpenAPI/Swagger work is due.
+3. **#72** — sweep up part-finished SFTP uploads, using the same careful
+   "what really happened?" logic the transfer engine already has. Never a
+   tidier that deletes by age.
+4. **#74** — run S3 and SFTP against a real service over a real network.
+   Until then, never say either "works" without that caveat.
+5. **#73** — keep a quiet SFTP connection alive during a long transfer.
+6. **#63** — end-to-end checks on large S3 uploads; also unlocks resuming an
+   S3 download.
+7. Pick up an interrupted large upload where it stopped, not from scratch.
 
-**Needs one manual action from the owner:** create any page once at
-<https://github.com/MWBMPartners/CloudMapped/wiki>, then
-`scripts/publish-wiki.sh` publishes the four authored pages. GitHub has no API
-for a wiki's first page (#17).
+## Queue status
 
-## Blocked — awaiting the owner
+| Task | Status |
+|---|---|
+| Update standing rules and tasks (2026-09-23 list) | Done, pushed |
+| Device-wide AI-fallback + plain-English rule | Written; **owner must run the installer on the Mac** (below) |
+| Handoff for a clean restart | Done, pushed |
+| Codex review (00:08) | Waiting |
+| Full documentation sweep | Queued |
+| #72, #74, #73, #63 | Queued, in that order |
 
-OG-1 Sparkle feed URL · OG-2 intAppsAPI sequencing · OG-3 tier-3 schema ·
-OG-4 Service deployment model · OG-5 **Bunkr scope + ToS** · OG-6 App Group id ·
-OG-8 SDK licence · OG-9 pricing.
+## Done today (2026-09-23)
 
-**Closed 2026-09-05:** ~~OG-7~~ (the Apple Team ID is in the repository's secrets
-and CI confirms it by name — see #70; only an app-specific password for
-notarisation is missing), ~~OG-10~~ (D-011, SFTP ships without RSA) and ~~OG-11~~
-(D-012, `swift-nio-ssh` accepted as the first outside dependency).
+- `.claude/standing-directives.md` rewritten as the single home for the
+  owner's rules: plain English with no jargon, handoff kept current as you go,
+  Opus in sequence for deep analysis and planning, Sonnet/Haiku to build (Opus
+  if complex), use the plugins, review until clean, one branch and no pile of
+  pull requests, work on your own and ask early, progress tables, and hand over
+  to another AI tool if one runs out. Nothing that was there before was removed.
+- `.claude/standing-tasks.md`, `.claude/CLAUDE.md` and `AGENTS.md` point at
+  those rules and were kept in step. New `.openai/README.md` so Codex finds
+  them. `.claude/HANDOFF.md` points here.
+- `scripts/device-rules/` holds the device-wide rule and an installer.
 
-The rest are GitHub issues labelled `needs-owner-decision`. **Never guess these.**
+## Needs the owner
 
-## Decisions
-
-Proprietary licence, SDK deferred · protect `main`+`release-candidate` only ·
-Integration SDK lives here not in MeedyaSuite-core (§207 over §16) ·
-protocol-first endpoints + OAuth layer · XcodeGen chosen (SwiftPM has no
-app-extension target type, so an Xcode project is required) · macOS 15 floor · sandboxed File Provider, rclone only
-in the Direct-build service · ADRs at `docs/adr/NNNN-slug.md`.
+- **Run once on the Mac:** `bash scripts/device-rules/install.sh` — adds the
+  AI-fallback and plain-English rules to `~/.claude/CLAUDE.md` and
+  `~/.codex/AGENTS.md`. Safe to run again; keeps a backup.
+- **Wiki (#17):** create any page once at
+  <https://github.com/MWBMPartners/CloudMapped/wiki>, then run
+  `scripts/publish-wiki.sh`. GitHub has no way to do the first page by script.
+- **Open questions, never to be guessed:** OG-1 update feed address · OG-2
+  intAppsAPI order · OG-3 tier-3 limits · OG-4 how the background Service is
+  installed · OG-5 **Bunkr scope and terms** · OG-6 App Group name · OG-8 SDK
+  licence · OG-9 pricing. Each is a GitHub issue labelled
+  `needs-owner-decision`.
 
 ## Watch out
 
-- Pass `branch=working/<name>` to **every** dev-team skill or §195 is violated.
-- §44 File Provider: **nothing found to reuse** in any surveyed repository —
-  highest-risk item in the brief.
-- Never describe unbuilt things as built. There is no product code yet.
+- **A cloud session cannot build, test or run Codex** — no Swift and no
+  `codex` there. Code work, the tests and the Codex review belong on the Mac
+  (Xcode at `/Applications/Xcode.app`; prefix commands with
+  `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`).
+- Pass `branch=working/foundation` to **every** `dev-team` plugin run, or it
+  makes its own branch.
+- Never merge to `main` without asking. No new pull requests — one to `alpha`,
+  later.
+- Never describe unbuilt things as built.

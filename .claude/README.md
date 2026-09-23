@@ -16,7 +16,7 @@ how the project works, change these files in the same commit.
 | `standing-tasks.md` | No | The after-every-task checklist (§197), in runnable form. |
 | `MEMORY.md` | No | Durable facts that were expensive to learn and are not obvious from the code. |
 | `settings.json` | — | Enables the `dev-team` and `codex` plugins for this repository. |
-| `sessions/` | No | Dated handoff records. |
+| `HANDOFF.md` | No | Pointer to the real handoff at the repo root, and why it lives there. |
 
 ## Related context elsewhere
 
@@ -24,6 +24,8 @@ how the project works, change these files in the same commit.
 |---|---|
 | `../PROJECT.md` | The living plan (§186) — decisions, open gates, status. **Repo root**, because the dev-team plugin owns it. |
 | `../HANDOFF.md` | Resume card. **Repo root** deliberately: it is written to be read cold by *any* assistant, including Codex, so it must not hide inside a Claude-specific directory. |
-| `../.openai/` | Codex's copy of the brief, and `REVIEW_LOG.md` recording the mandatory cross-model reviews (§249). |
+| `../.openai/` | Codex's copy of the brief, `REVIEW_LOG.md` recording the mandatory cross-model reviews (§249), and a `README.md` index for Codex. |
+| `../AGENTS.md` | Codex's equivalent of `CLAUDE.md`. Keep the two in step. |
+| `../scripts/device-rules/` | The owner's device-wide rules (AI-tool fallback, plain English) and a script that installs them into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on the Mac. |
 | `../docs/adr/` | Why decisions were made, and what they cost (§189). |
 | `../.dev-team/config.yml` | Plugin behaviour, with every value cited to a brief section. |

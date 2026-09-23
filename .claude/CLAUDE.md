@@ -7,8 +7,9 @@ Auto-loaded every session. These are rules, not suggestions.
 The owner's standing preference, and it applies to **everything**: replies,
 code comments, commit messages, pull request text, issue text and documentation.
 
-Write the way you would explain something to a capable colleague who does not
-work on this system. Ordinary words. Short sentences. Say *why*, not just
+**No technical jargon** when reporting back or explaining — it confuses even
+technically skilled people. Write the way you would explain something to a
+capable colleague who does not work on this system. Ordinary words. Short sentences. Say *why*, not just
 *what*. When a technical term is genuinely needed, use it and then explain it in
 plain words. More words are fine if they make the meaning clearer.
 
@@ -23,6 +24,15 @@ The same preference is set for every project on this computer in
 
 Where a rule cites `§N` it refers to the immutable project brief at
 [`PROJECT_PLAN_ORIGINAL.md`](PROJECT_PLAN_ORIGINAL.md).
+
+**The owner's standing rules for how work is run** — plain English, keeping the
+handoff current as you go, which AI models to use for what, reviewing until
+clean, one branch with no pile of pull requests, working on your own and asking
+early, progress tables, and handing over to another AI tool if one runs out —
+are in [`standing-directives.md`](standing-directives.md). The after-every-task
+checklist is [`standing-tasks.md`](standing-tasks.md). Both are binding.
+
+**Resuming after a restart?** Read [`../HANDOFF.md`](../HANDOFF.md) first.
 
 **Read before doing anything substantial:** [`../PROJECT.md`](../PROJECT.md) —
 the living plan. It carries the decisions (D-001…), the open gates (OG-1…) and
