@@ -119,3 +119,15 @@ uses tracked inputs. Claude review, remote CI/discovery and signed release
 rerun remain pending. The installed runtime profile needs its old
 --include-generated option removed when this branch is adopted, with separate
 review of that operational-config change. No original checkout was altered.
+
+## Integrated into working/foundation — 22 October 2026
+
+At the owner's request, working/foundation was fast-forwarded to f89fa14,
+retaining both migration commits and their history. The existing uncommitted
+hybrid-guidance additions in AGENTS.md and .claude/CLAUDE.md were saved and
+restored as uncommitted additions. Their older instruction to preserve the
+XcodeGen specification is superseded by D-013's approved native-project policy;
+the other editor/package guidance remains. No push or cloud action occurred.
+The isolated migration worktree and branch remain preserved; no cleanup was done.
+Previously reported build/test results apply to the identical tracked project;
+this integration did not rerun builds or package tests.

@@ -59,3 +59,15 @@ Claude review is still pending by owner choice. Remote CI, Xcode Cloud scheme
 discovery, signing, notarisation and release compatibility are not verified by
 these unsigned checks. No installed tool or workflow is claimed verified merely
 because it exists.
+
+## Integrated into working/foundation — 22 October 2026
+
+At the owner's request, working/foundation was fast-forwarded to f89fa14,
+retaining both migration commits and their history. The existing uncommitted
+hybrid-guidance additions in AGENTS.md and .claude/CLAUDE.md were saved and
+restored as uncommitted additions. Their older instruction to preserve the
+XcodeGen specification is superseded by D-013's approved native-project policy;
+the other editor/package guidance remains. No push or cloud action occurred.
+The isolated migration worktree and branch remain preserved; no cleanup was done.
+Previously reported build/test results apply to the identical tracked project;
+this integration did not rerun builds or package tests.
