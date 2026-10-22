@@ -96,8 +96,18 @@ updated the owner's standing rules and this handoff — see "Done today".
   `codex` there. Code work, the tests and the Codex review belong on the Mac
   (Xcode at `/Applications/Xcode.app`; prefix commands with
   `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`).
-- Pass `branch=working/foundation` to **every** `dev-team` plugin run, or it
-  makes its own branch.
+- Pass `branch=working/<name>` to **every** `dev-team` plugin run, or it
+  makes its own branch (violates §195).
+- §44 File Provider: **nothing found to reuse** in any surveyed repository —
+  highest-risk item in the brief.
 - Never merge to `main` without asking. No new pull requests — one to `alpha`,
   later.
-- Never describe unbuilt things as built.
+- Never describe unbuilt things as built. There is no product code yet.
+
+## Native project migration — 22 October 2026
+
+Isolated branch working/native-xcode, based on 3a0ff16. Original checkout and
+uncommitted guidance preserved. See docs/NATIVE_XCODE_MIGRATION.md for actual
+checks, limits and next steps. Local commits only; no push, PR, merge or cloud
+build authorised. Owner declined sending source to Claude: cross-provider
+review remains pending. Existing product handoff above is historical.

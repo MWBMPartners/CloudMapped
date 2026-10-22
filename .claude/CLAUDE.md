@@ -208,3 +208,14 @@ This matters beyond tidiness: on 2026-09-03 a sibling team reopened forty issues
 that had been closed as complete but were only scaffolding, and now mandates
 verified-only status reporting. Do not describe MeedyaManager's cloud sync as
 working — its own documentation says it is not.
+
+## Native Xcode project ownership — 22 October 2026
+
+D-013 / ADR-0014 supersedes D-005's generation policy. CloudMapped.xcodeproj
+and its shared CloudMapped scheme are source. Edit and review them directly;
+do not regenerate from the archived specification. Keep Swift packages and
+xcconfig boundaries. New Apple apps default to tracked native projects; a
+standalone Swift package does not need a project. Document justified exceptions.
+The owner's explicit migration request authorises this isolated branch; preserve
+the existing working checkout. Pushes, PRs, cloud builds and releases still
+need the owner's explicit approval.

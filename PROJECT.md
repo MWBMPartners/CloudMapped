@@ -379,3 +379,10 @@ does not cover.
 
 Tracked as GitHub Issues against the §233–§245 milestones. This section carries
 only items with no natural issue home yet.
+
+## D-013 — Native Xcode project (owner decision, 2026-10-22)
+
+Track CloudMapped.xcodeproj and its shared scheme. ADR-0014 supersedes D-005's
+XcodeGen choice. Swift packages, source layout and signing remain unchanged.
+The archived specification is historical. Validation and migration limits are
+recorded in docs/NATIVE_XCODE_MIGRATION.md. Existing product decision gates stay open.

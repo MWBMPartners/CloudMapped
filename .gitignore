@@ -79,10 +79,18 @@ build/
 *.xcscmblueprint
 *.xccheckout
 
-## Generated Xcode project (D-005: XcodeGen owns this; project.yml is the source)
+## Native project source (D-013); keep unrelated workspaces ignored
 *.xcodeproj/
 *.xcworkspace/
-!*.xcworkspace/contents.xcworkspacedata
+!/CloudMapped.xcodeproj/
+/CloudMapped.xcodeproj/*
+!/CloudMapped.xcodeproj/project.pbxproj
+!/CloudMapped.xcodeproj/project.xcworkspace/
+/CloudMapped.xcodeproj/project.xcworkspace/*
+!/CloudMapped.xcodeproj/project.xcworkspace/contents.xcworkspacedata
+!/CloudMapped.xcodeproj/xcshareddata/
+/CloudMapped.xcodeproj/xcshareddata/*
+!/CloudMapped.xcodeproj/xcshareddata/xcschemes/
 
 ## Swift Package Manager
 .swiftpm/xcode/package.xcworkspace/xcuserdata/

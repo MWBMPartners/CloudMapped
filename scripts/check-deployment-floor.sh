@@ -5,15 +5,15 @@
 # Proprietary and confidential.
 #
 # ELI5:
-#   The minimum macOS version is written down in three places. This checks they
+#   The minimum macOS version is written down in the package and native configuration. This checks they
 #   all say the same thing.
 #
 # DETAILED:
 #   Decision D-006 sets a macOS 15 floor. It has to be declared independently in
 #   Package.swift (`platforms:`) and in the Xcode build settings, because
-#   standalone SwiftPM reads NEITHER project.yml NOR PlatformCapability — a
+#   standalone SwiftPM does not read Xcode configuration — a
 #   correction from cross-review R-002, which caught ADR-0007 claiming the floor
-#   came from project.yml alone.
+#   came from the application project alone.
 #
 #   Two manifests that must agree, with nothing enforcing it, drift. This
 #   enforces it.
@@ -44,14 +44,15 @@ else
   [ "$cfg" = "$EXPECTED" ] || { echo "::error::Shared.xcconfig says macOS $cfg, expected $EXPECTED"; fail=1; }
 fi
 
-# --- project.yml: deploymentTarget.macOS ----------------------------------
-spec=$(grep -A2 '^[[:space:]]*deploymentTarget:' "$ROOT/project.yml" 2>/dev/null | grep -oE 'macOS:[[:space:]]*"?[0-9]+' | grep -oE '[0-9]+$' | head -1 || true)
-if [ -z "$spec" ]; then
-  echo "::error::project.yml declares no deploymentTarget.macOS."; fail=1
-else
-  note "project.yml" "macOS $spec"
-  [ "$spec" = "$EXPECTED" ] || { echo "::error::project.yml says macOS $spec, expected $EXPECTED"; fail=1; }
-fi
+# --- Native project: no inline override may disagree with Shared.xcconfig ---
+# The project inherits the floor from xcconfig. Check any future inline override
+# too, because a target setting takes precedence over its configuration file.
+project="$ROOT/CloudMapped.xcodeproj/project.pbxproj"
+[ -f "$project" ] || { echo "::error::Native Xcode project missing."; exit 1; }
+while IFS= read -r override; do
+  [ -z "$override" ] && continue
+  [ "$override" = "$EXPECTED" ] || { echo "::error::Native project overrides the macOS floor."; fail=1; }
+done < <(grep -E 'MACOSX_DEPLOYMENT_TARGET[[:space:]]*=' "$project" | sed -E 's/.*=[[:space:]]*"?([0-9]+).*/\1/' || true)
 
 if [ "$fail" -ne 0 ]; then
   echo ""
@@ -62,4 +63,4 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 
-echo "OK — the macOS $EXPECTED floor is consistent across all three declarations."
+echo "OK — the macOS $EXPECTED floor is consistent across the package and native project configuration."
