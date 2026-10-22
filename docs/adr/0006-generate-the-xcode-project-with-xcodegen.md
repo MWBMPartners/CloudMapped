@@ -1,6 +1,6 @@
 # 6. Generate the Xcode project with XcodeGen
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0014](0014-track-native-xcode-project.md) on 2026-10-22
 - **Date:** 2026-09-04
 - **Decision ID:** D-005
 - **Brief:** §43, §44, §203, §204, §229

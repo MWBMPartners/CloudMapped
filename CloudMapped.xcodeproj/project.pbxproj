@@ -1,0 +1,340 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1329AC0C9F4A35BB2A1C87CE /* CloudMappedCore in Frameworks */ = {isa = PBXBuildFile; productRef = DB54ADD2FFA9A15A4299E04E /* CloudMappedCore */; };
+		19D781E995E4E0D8650F2B48 /* CloudMappedApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 101B772D1947E8843F2DBE22 /* CloudMappedApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		101B772D1947E8843F2DBE22 /* CloudMappedApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudMappedApp.swift; sourceTree = "<group>"; };
+		16C3AC8439643A8981EEE650 /* Debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Debug.xcconfig; sourceTree = "<group>"; };
+		2E729143E3B9EA366207EB91 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
+		32169FE16CD22E63F07A4766 /* CloudMapped.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CloudMapped.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		8A66320D3889DA333487C7F6 /* CloudMapped */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CloudMapped; path = .; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		2BAA0B199416068AF387E39F /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1329AC0C9F4A35BB2A1C87CE /* CloudMappedCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		48625A88F7C37808A13747D0 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				32169FE16CD22E63F07A4766 /* CloudMapped.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		4D67D4795A844F504419E8B6 /* Apps */ = {
+			isa = PBXGroup;
+			children = (
+				E2ECAD80AD6AA2F194D140EC /* CloudMapped */,
+			);
+			path = Apps;
+			sourceTree = "<group>";
+		};
+		570913EC81215F02762417C3 = {
+			isa = PBXGroup;
+			children = (
+				4D67D4795A844F504419E8B6 /* Apps */,
+				753A33F8E55741FABE99704E /* Config */,
+				E204CBB933AF36BEA5CAED37 /* Packages */,
+				48625A88F7C37808A13747D0 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		753A33F8E55741FABE99704E /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				16C3AC8439643A8981EEE650 /* Debug.xcconfig */,
+				2E729143E3B9EA366207EB91 /* Release.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		E204CBB933AF36BEA5CAED37 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				8A66320D3889DA333487C7F6 /* CloudMapped */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		E2ECAD80AD6AA2F194D140EC /* CloudMapped */ = {
+			isa = PBXGroup;
+			children = (
+				101B772D1947E8843F2DBE22 /* CloudMappedApp.swift */,
+			);
+			path = CloudMapped;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		EBD0ACFF9F7D2C02A02F1904 /* CloudMapped */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 633D95AFD138890CD8D3C058 /* Build configuration list for PBXNativeTarget "CloudMapped" */;
+			buildPhases = (
+				8EA2A0480A8E90148517A0F1 /* Sources */,
+				2BAA0B199416068AF387E39F /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CloudMapped;
+			packageProductDependencies = (
+				DB54ADD2FFA9A15A4299E04E /* CloudMappedCore */,
+			);
+			productName = CloudMapped;
+			productReference = 32169FE16CD22E63F07A4766 /* CloudMapped.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D6573148B417577D36BE95A6 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					EBD0ACFF9F7D2C02A02F1904 = {
+						DevelopmentTeam = "";
+					};
+				};
+			};
+			buildConfigurationList = 6991FD1FD69E48D52B8D0230 /* Build configuration list for PBXProject "CloudMapped" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 570913EC81215F02762417C3;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				186B71A1AD62803483AC303F /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 48625A88F7C37808A13747D0 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EBD0ACFF9F7D2C02A02F1904 /* CloudMapped */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		8EA2A0480A8E90148517A0F1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				19D781E995E4E0D8650F2B48 /* CloudMappedApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		262075DAF06247E19297E601 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 2E729143E3B9EA366207EB91 /* Release.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		666C76DAAF098F375C974176 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 16C3AC8439643A8981EEE650 /* Debug.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		7DDC318BFBB93EA9B8877D4F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = CloudMapped;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 MWBM Partners Ltd. All rights reserved.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ltd.mwbmpartners.cloudmapped;
+				PRODUCT_NAME = CloudMapped;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		F8B86712673677ABF51B9498 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = CloudMapped;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 MWBM Partners Ltd. All rights reserved.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ltd.mwbmpartners.cloudmapped;
+				PRODUCT_NAME = CloudMapped;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		633D95AFD138890CD8D3C058 /* Build configuration list for PBXNativeTarget "CloudMapped" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F8B86712673677ABF51B9498 /* Debug */,
+				7DDC318BFBB93EA9B8877D4F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		6991FD1FD69E48D52B8D0230 /* Build configuration list for PBXProject "CloudMapped" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				666C76DAAF098F375C974176 /* Debug */,
+				262075DAF06247E19297E601 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		186B71A1AD62803483AC303F /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		DB54ADD2FFA9A15A4299E04E /* CloudMappedCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CloudMappedCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = D6573148B417577D36BE95A6 /* Project object */;
+}

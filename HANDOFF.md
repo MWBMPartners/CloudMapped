@@ -114,3 +114,11 @@ in the Direct-build service · ADRs at `docs/adr/NNNN-slug.md`.
 - §44 File Provider: **nothing found to reuse** in any surveyed repository —
   highest-risk item in the brief.
 - Never describe unbuilt things as built. There is no product code yet.
+
+## Native project migration — 22 October 2026
+
+Isolated branch working/native-xcode, based on 3a0ff16. Original checkout and
+uncommitted guidance preserved. See docs/NATIVE_XCODE_MIGRATION.md for actual
+checks, limits and next steps. Local commits only; no push, PR, merge or cloud
+build authorised. Owner declined sending source to Claude: cross-provider
+review remains pending. Existing product handoff above is historical.

@@ -154,3 +154,14 @@ next.
 - Nothing has been signed, notarised or released. The material needed to sign
   is in the repository's secrets; notarisation is still missing one
   app-specific password.
+
+## Native Xcode project ownership — 22 October 2026
+
+D-013 / ADR-0014 supersedes D-005's generation policy. CloudMapped.xcodeproj
+and its shared CloudMapped scheme are source. Edit and review them directly;
+do not regenerate from the archived specification. Keep Swift packages and
+xcconfig boundaries. New Apple apps default to tracked native projects; a
+standalone Swift package does not need a project. Document justified exceptions.
+The owner's explicit migration request authorises this isolated branch; preserve
+the existing working checkout. Pushes, PRs, cloud builds and releases still
+need the owner's explicit approval.

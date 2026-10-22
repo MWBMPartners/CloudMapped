@@ -31,3 +31,5 @@ record *why*, and what each decision costs.
 
 <!-- Never remove a row: a superseded ADR keeps its row, with its status updated
      and a link to the ADR that replaced it. -->
+
+| [0014](0014-track-native-xcode-project.md) | Track the native Xcode project | D-013 | Accepted |

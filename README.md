@@ -149,3 +149,14 @@ The licence under which the CloudMapped Runtime and Integration SDK will be dist
 | 3 | What are the pricing tiers, plan names and billing provider? Nothing user-facing in this repository may state or imply a price. | **OG-9** |
 | 4 | Which documents in the §188 set are in scope for Foundation, and which belong to later stages? §232 names a shorter list than §188 and the boundary between them has not been drawn. | — |
 | 5 | Does this README acquire a public-facing form when something ships, or does it remain the internal engineering entry point? No product name, marketing copy or public URL has been decided, and §258 says not to invent a permanent marketing name unnecessarily. | — |
+
+## Open and build the Apple app
+
+Open `CloudMapped.xcodeproj`; no generator is needed. The shared `CloudMapped`
+scheme builds the app with Debug or Release. Keep `Config/*.xcconfig` and
+`Package.swift` separate: `swift test` runs the platform tests. The app scheme
+has no native test bundle yet, so it does not claim app-test coverage.
+
+The former XcodeGen specification is archived in `docs/build-history/`.
+[ADR-0014](docs/adr/0014-track-native-xcode-project.md) supersedes the earlier
+generation instructions. Do not regenerate the native project.
