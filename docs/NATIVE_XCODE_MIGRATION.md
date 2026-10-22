@@ -23,7 +23,10 @@ The installed runtime's original unsigned Release baseline passed, as did the
 native candidate Release build. The platform test run passed: 411 Runtime,
 49 TestSupport and 117 Core XCTest tests, 577 total, zero failures. Existing
 compiler warnings remain; this migration does not change product code to hide them.
-Clean tracked-checkout parity and CI adaptation are the next steps.
+A fresh local clone of commit 33fa61a passed the installed pipeline's unsigned
+Release build with no generator or ignored-project input. CI was then adapted
+to use only the tracked project and shared scheme; job names, triggers, package
+checks and Team-ID injection are unchanged. GitHub CI itself has not been run.
 
 The registered workstation profile still points to the old checkout and uses
 --include-generated CloudMapped.xcodeproj. After adoption, that option must be
@@ -42,3 +45,17 @@ Independent Claude review was blocked by automatic approval review because it
 would send proprietary files to Claude. The owner chose to keep files within
 Codex and leave Claude review pending. Do not call this fully verified under
 the repository's cross-provider review rule.
+
+## Final local checks
+
+The clean native checkout's Debug build also passed (the configuration CI uses).
+The deployment-floor guard, shell syntax, project plist lint and whitespace
+checks passed. Gitleaks directory scan with the existing repository policy
+reported no leaks. A separate Codex reviewer independently checked scheme and
+project references, configuration inheritance, ignore behaviour, CI changes and
+portable paths; no actionable findings. That reviewer reran the floor guard,
+shell syntax, plist lint, whitespace and ignore checks, not the builds/tests.
+Claude review is still pending by owner choice. Remote CI, Xcode Cloud scheme
+discovery, signing, notarisation and release compatibility are not verified by
+these unsigned checks. No installed tool or workflow is claimed verified merely
+because it exists.
