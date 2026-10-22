@@ -111,3 +111,11 @@ uncommitted guidance preserved. See docs/NATIVE_XCODE_MIGRATION.md for actual
 checks, limits and next steps. Local commits only; no push, PR, merge or cloud
 build authorised. Owner declined sending source to Claude: cross-provider
 review remains pending. Existing product handoff above is historical.
+
+CloudMapped native local validation is complete within unsigned scope: clean
+Release and Debug builds passed; package regression suite 577/577 passed;
+secret scan clean; separate Codex review found no actionable issues. CI now
+uses tracked inputs. Claude review, remote CI/discovery and signed release
+rerun remain pending. The installed runtime profile needs its old
+--include-generated option removed when this branch is adopted, with separate
+review of that operational-config change. No original checkout was altered.

@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Native project migration — 22 October 2026
+
+The desktop app now opens from a tracked native Xcode project and shared
+CloudMapped scheme. Package modules and xcconfig remain separate; app sources,
+bundle identity and signing settings are unchanged. The former specification
+is archived under docs/build-history. CI builds tracked source after successful
+clean-checkout unsigned Release and Debug checks. All 577 platform tests passed.
+Separate Codex review found no actionable issues; Claude review and signed or
+remote-cloud checks remain pending. See docs/NATIVE_XCODE_MIGRATION.md.
+
+
 > No version has been released. CloudMapped is in the Foundation stage (§233) and
 > deliberately has no product code: §232 requires the documentation baseline to be
 > established before deep implementation, and §259 puts provider work last. The
