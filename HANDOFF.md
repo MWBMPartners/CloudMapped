@@ -116,9 +116,8 @@ CloudMapped native local validation is complete within unsigned scope: clean
 Release and Debug builds passed; package regression suite 577/577 passed;
 secret scan clean; separate Codex review found no actionable issues. CI now
 uses tracked inputs. Claude review, remote CI/discovery and signed release
-rerun remain pending. The installed runtime profile needs its old
---include-generated option removed when this branch is adopted, with separate
-review of that operational-config change. No original checkout was altered.
+rerun remain pending. The runtime-profile adaptation described below is now
+complete; all unrelated configuration and historical records are preserved.
 
 ## Integrated into working/foundation — 22 October 2026
 
@@ -131,3 +130,10 @@ the other editor/package guidance remains. No push or cloud action occurred.
 The isolated migration worktree and branch remain preserved; no cleanup was done.
 Previously reported build/test results apply to the identical tracked project;
 this integration did not rerun builds or package tests.
+
+## Native workstation profile integration completed
+
+The obsolete generated-project inclusion option was removed from the installed
+cloudmapped-xcode profile. All other settings match the preserved prior copy.
+The installed plan and unsigned Release run passed (20261022-221231-fb9c9c78),
+and independent Codex comparison found no additional configuration change.

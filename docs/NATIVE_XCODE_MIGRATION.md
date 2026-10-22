@@ -28,11 +28,14 @@ Release build with no generator or ignored-project input. CI was then adapted
 to use only the tracked project and shared scheme; job names, triggers, package
 checks and Team-ID injection are unchanged. GitHub CI itself has not been run.
 
-The registered workstation profile still points to the old checkout and uses
---include-generated CloudMapped.xcodeproj. After adoption, that option must be
-removed because the tracked project is already copied. No shared runtime
-configuration was changed in this migration. Candidate builds use the installed
-local_pipeline.py with explicit isolated source/output arguments.
+After adoption on working/foundation, the registered cloudmapped-xcode profile
+was updated to omit --include-generated CloudMapped.xcodeproj. The tracked
+project is already included in its source snapshot. All other profile fields
+and historical verification records were preserved, with the prior configuration
+saved in central Staging. workstation.py plan and run were executed; the unsigned
+Release run passed (20261022-221231-fb9c9c78). A separate Codex reviewer confirmed
+the exact limited configuration change. Earlier candidate checks used the same
+installed local_pipeline.py with explicit isolated source/output arguments.
 
 No signing/notarisation rerun, upload, cloud build, workflow save, automatic
 trigger change or remote discovery has been performed. The current repository
