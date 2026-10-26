@@ -219,3 +219,27 @@ standalone Swift package does not need a project. Document justified exceptions.
 The owner's explicit migration request authorises this isolated branch; preserve
 the existing working checkout. Pushes, PRs, cloud builds and releases still
 need the owner's explicit approval.
+
+
+## Hybrid Swift Package Manager + Xcode workflow
+
+- Use VS Code as the primary editor, with the official Swift extension and
+  SourceKit-LSP for Swift Package Manager (SPM) package code. Use Xcode 27.1 and
+  official Xcode tooling for Apple app and extension builds, debugging, signing
+  and distribution. This is the requested workflow, not a claim that it has
+  been verified on this machine; check the selected toolchain before use.
+- Treat SPM package code intelligence (completion, navigation and diagnostics)
+  and native Xcode app/extension target code intelligence as separate contexts.
+  Success in one does not prove the other works. Check representative files in
+  each context and record actual results.
+- Do not add a root `buildServer.json` where it could shadow SPM discovery.
+  Enable Build Server Protocol (BSP) integration only after a targeted test proves
+  the required Xcode target works and package discovery still works, with the
+  BSP workspace isolated from the SPM workspace. Record the scope and rollback
+  before enabling it; installing a server alone is not proof.
+- For new hybrid projects, consider package and native target ownership, shared
+  code, workspace roots and IDE/BSP discovery boundaries during initial design.
+  Explain the tradeoffs and prove a small example before adopting a layout.
+  No single folder layout is mandatory. For this existing project, preserve its
+  architecture, XcodeGen specification, CI and source layout; this policy does
+  not authorise reorganisation or changes to build or backup configuration.
