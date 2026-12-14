@@ -1,0 +1,129 @@
+# =============================================================================
+# CloudMapped — Dependabot configuration (modelled on iHymns)
+#
+# Version updates target each release branch separately: alpha, beta and
+# release-candidate. All updates for one ecosystem aimed at one branch arrive
+# in ONE grouped pull request.
+#
+# NOTES
+#  - Dependabot reads this file from the DEFAULT branch (main), so it takes
+#    effect once merged there. Keep it identical on every release branch.
+#  - Dependabot *security* updates cannot be redirected: GitHub opens them
+#    against the default branch (main) only. Carry them to the other branches
+#    with a backport (see iHymns dependabot-security-backport.yml).
+#  - Target branches must exist or Dependabot reports an error for that entry.
+#  - The project is Apple/Xcode based; there is no Package.swift yet. When one
+#    is added, uncomment the swift entries below and set `directory`.
+# =============================================================================
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "alpha"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "github-actions"]
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions-all:
+        applies-to: version-updates
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "beta"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "github-actions"]
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions-all:
+        applies-to: version-updates
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "release-candidate"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    labels: ["dependencies", "github-actions"]
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions-all:
+        applies-to: version-updates
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+# --- Enable once a Package.swift exists ---
+#   - package-ecosystem: "swift"
+#     directory: "/"
+#     target-branch: "alpha"
+#     schedule:
+#       interval: "weekly"
+#       day: "monday"
+#     open-pull-requests-limit: 5
+#     labels: ["dependencies", "apple"]
+#     commit-message:
+#       prefix: "chore(deps)"
+#     groups:
+#       swift-all:
+#         applies-to: version-updates
+#         patterns: ["*"]
+#       swift-security:
+#         applies-to: security-updates
+#         patterns: ["*"]
+#
+#   - package-ecosystem: "swift"
+#     directory: "/"
+#     target-branch: "beta"
+#     schedule:
+#       interval: "weekly"
+#       day: "monday"
+#     open-pull-requests-limit: 3
+#     labels: ["dependencies", "apple"]
+#     commit-message:
+#       prefix: "chore(deps)"
+#     groups:
+#       swift-all:
+#         applies-to: version-updates
+#         patterns: ["*"]
+#       swift-security:
+#         applies-to: security-updates
+#         patterns: ["*"]
+#
+#   - package-ecosystem: "swift"
+#     directory: "/"
+#     target-branch: "release-candidate"
+#     schedule:
+#       interval: "weekly"
+#       day: "monday"
+#     open-pull-requests-limit: 3
+#     labels: ["dependencies", "apple"]
+#     commit-message:
+#       prefix: "chore(deps)"
+#     groups:
+#       swift-all:
+#         applies-to: version-updates
+#         patterns: ["*"]
+#       swift-security:
+#         applies-to: security-updates
+#         patterns: ["*"]
+#
