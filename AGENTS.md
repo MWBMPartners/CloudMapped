@@ -211,3 +211,7 @@ need the owner's explicit approval.
   No single folder layout is mandatory. For this existing project, preserve its
   architecture, XcodeGen specification, CI and source layout; this policy does
   not authorise reorganisation or changes to build or backup configuration.
+
+## Standing rules
+
+At the start of every session, read and follow .llm-rules/00-core-rules.md.
