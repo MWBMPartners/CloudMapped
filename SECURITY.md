@@ -10,8 +10,7 @@ CloudMapped moves and stores **user file content** and holds **provider credenti
 
 **Please report security issues privately — do not open a public GitHub issue, pull request, discussion or commit message describing the problem.**
 
-- **Preferred:** use GitHub's **private vulnerability reporting** on this repository — go to **Security → Report a vulnerability** (GitHub Security Advisories). This keeps the report confidential until a fix is available.
-- **If that is unavailable to you:** contact the repository owner directly through an established internal MWBM channel. This repository is private and proprietary, so there is no published external security address; see the open questions below.
+- **Contact the repository owner directly** through an established internal MWBM channel. This repository is private and proprietary, so there is no published external security address. GitHub's private vulnerability reporting is not offered on private repositories; it will be turned on if this one becomes public (D-014).
 - **Do not** test against another person's account, another person's data, or a live provider account that is not yours. §150 states the principle for CloudMapped's own automated probes and it applies to reports too: never test against customer content.
 
 ### What to include
@@ -153,7 +152,6 @@ Report **the location and the type**, never the value. Do not paste the secret i
 
 | # | Question | Gate |
 | --- | --- | --- |
-| 1 | **What is the security contact of last resort?** This repository is private and proprietary, so GitHub private vulnerability reporting is the only published route. No external security address, PGP key or security.txt exists for CloudMapped or for MWBM Partners Ltd, and this document does not invent one. Needs an owner decision. | — |
 | 2 | **Is there an emergency update path at all before the update feed is stood up?** No emergency-update promise can be made to users until this closes. | **OG-1** |
 | 3 | **Can a provider kill switch be delivered for version 1, and does "validated policy" (§148) mean symmetric HMAC or an asymmetric signature over a versioned envelope?** The latter is not planned by anyone. Until this is answered, the kill switch is a specified seam with a compiled-default implementation behind it and nothing else. | **OG-2** |
 | 4 | **Where do numeric limit overrides live, and who owns and enforces their schema?** Client-side interpretation of an unschematised blob is the exact vector §147 forbids. | **OG-3** |

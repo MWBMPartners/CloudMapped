@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### One command for local checks, and the security contact — 29 December 2026
+
+`scripts/check.sh` checks, tests and builds on a Mac without any saved package
+copy. `SECURITY.md` now sends reports to the repository owner, because GitHub's
+private reporting is not offered on a private repository (#78, D-014).
+
 ### Dependency updates and where builds run — 29 December 2026
 
 Dependabot now watches the Swift package as well as the GitHub Actions, on all

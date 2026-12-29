@@ -380,6 +380,11 @@ does not cover.
 Tracked as GitHub Issues against the §233–§245 milestones. This section carries
 only items with no natural issue home yet.
 
+## D-014 and D-015
+
+Recorded one per file in [`docs/decisions/`](docs/decisions/README.md): the
+security contact, and local Apple builds.
+
 ## D-013 — Native Xcode project (owner decision, 2026-10-22)
 
 Track CloudMapped.xcodeproj and its shared scheme. ADR-0014 supersedes D-005's

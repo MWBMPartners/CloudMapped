@@ -31,7 +31,8 @@
 name: swift
 
 # Started by hand only. Apple builds and tests run on the owner's Mac (standing
-# rule A22), so that pushes do not spend macOS runner minutes.
+# rule A22), so that pushes do not spend macOS runner minutes. Locally, use
+# scripts/check.sh (D-015).
 on:
   workflow_dispatch:
 

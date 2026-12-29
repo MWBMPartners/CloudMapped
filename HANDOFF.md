@@ -23,8 +23,10 @@ in `.claude/CLAUDE.md` load automatically.
   `working/foundation`. The branch `working/native-xcode` is kept (PR 75).
 - PR 76 is merged. The intermittent SFTP test hang (#77) is fixed: 577 tests,
   0 failures, five runs in a row on the Mac.
-- The `cloudmapped-xcode` runtime profile is blocked: its saved package cache
-  is missing. A direct `xcodebuild` Release build succeeds.
+- Check, test and build on the Mac with `scripts/check.sh`. The
+  `cloudmapped-xcode` runtime profile passes again; its package cache was
+  rebuilt and will block again if that cache is cleared.
+- Decisions from D-014 are in `docs/decisions/`.
 
 ## Where things stand
 
