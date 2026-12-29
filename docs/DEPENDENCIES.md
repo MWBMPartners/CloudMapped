@@ -253,7 +253,8 @@ Update → Security/change review → Tests → Alpha → Beta → RC → Stable
 
 ### 8.2 Mechanics
 
-- **Dependabot is declared four times per ecosystem, once per `target-branch`.** This is house practice across the estate and it exists for a specific reason: GitHub raises security pull requests only against the default branch, so a single declaration would leave `alpha`, `beta` and `release-candidate` unmonitored.
+- **Dependabot is declared four times per ecosystem, once per `target-branch`.** This is house practice across the estate, so that routine version updates reach every channel branch. Security updates go only to the default branch, grouped into one pull request per ecosystem; `security-backport.yml` carries them to the others.
+- **CodeQL and dependency review (§217) are not running.** On a private repository both need GitHub Code Security, a paid feature that is off.
 - **A security-backport path is required.** A fix raised against `main` has to reach the other three branches. Cherry-picking onto the chain is universal house practice and CloudMapped follows it.
 - **Everything shipped is pinned exactly**, and `Package.resolved` is committed. A floor is not a pin (section 5.4).
 - **Emergency path:** a security update may skip *waiting* — the dwell time at each tier — but never skips review, never skips tests, and never skips any stage of the update transaction in [`UPDATES.md`](UPDATES.md) section 5. Urgency changes timing, not verification.

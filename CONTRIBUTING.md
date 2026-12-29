@@ -140,7 +140,7 @@ House conventions that apply to what you commit, not just to the message:
 - **Explanatory headers** using the house `ELI5:` then `DETAILED:` pattern.
 - **CHANGELOG** in Keep a Changelog 1.1.0 form with a SemVer preamble, `## [Unreleased]` first, released sections as `## [X.Y.Z] — YYYY-MM-DD (channel)` with an em-dash. Entries are long-form paragraphs carrying issue numbers, not terse one-liners.
 - **GitHub Actions** carry a boxed banner with the copyright line, `PURPOSE`, `WHY THIS EXISTS` citing issue numbers, and `HISTORY`; explicit `permissions:` and `concurrency:` blocks; **actions pinned by commit SHA**.
-- **Dependabot** declares each ecosystem four times, once per `target-branch`, because GitHub raises security pull requests only against the default branch.
+- **Dependabot** declares each ecosystem four times, once per `target-branch`, so that routine version updates reach every channel branch. Security updates go only to the default branch, grouped into one pull request per ecosystem; `security-backport.yml` carries them to the others.
 
 ---
 

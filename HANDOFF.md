@@ -14,6 +14,14 @@ Paste this as the first message:
 Then read `PROJECT.md` (the living plan) before anything substantial. The rules
 in `.claude/CLAUDE.md` load automatically.
 
+## 29 December 2026
+
+- GitHub billing is fixed; `governance` and `security` pass.
+- `swift` is now started by hand only. Build and test on the Mac:
+  `workstation.py run cloudmapped-swift` and `cloudmapped-xcode`.
+- The extra `CloudMapped-native-xcode` folder is gone; its work is in
+  `working/foundation`. The branch `working/native-xcode` is kept (PR 75).
+
 ## Where things stand
 
 **No product code has changed since 2026-09-05.** The last session (today) only

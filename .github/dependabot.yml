@@ -32,10 +32,11 @@
 #   not, and cannot, solve the security-advisory default-branch limitation.
 #
 # HISTORY
-#   Only `github-actions` is declared today because the repository has no
-#   package manifest yet — no Package.swift, no project.yml-generated
-#   project. The `swift` ecosystem must be added, also four times, as soon
-#   as a manifest exists.
+#   `swift` added once Package.swift gained its first external dependency
+#   (D-012). Security groups sit only in the entries WITHOUT a
+#   `target-branch`: GitHub ignores an entry's options for security updates
+#   as soon as `target-branch` is set. Those entries target `main`, the
+#   default branch. Do not add `target-branch: main` back.
 # =============================================================================
 
 version: 2
@@ -43,15 +44,33 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
       actions:
+        applies-to: version-updates
+        patterns: ['*']
+      actions-security:
+        applies-to: security-updates
         patterns: ['*']
     commit-message:
       prefix: 'ci'
+
+  - package-ecosystem: swift
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      swift:
+        applies-to: version-updates
+        patterns: ['*']
+      swift-security:
+        applies-to: security-updates
+        patterns: ['*']
+    commit-message:
+      prefix: 'build(deps)'
 
   - package-ecosystem: github-actions
     directory: /
@@ -65,6 +84,18 @@ updates:
     commit-message:
       prefix: 'ci'
 
+  - package-ecosystem: swift
+    directory: /
+    target-branch: release-candidate
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      swift:
+        patterns: ['*']
+    commit-message:
+      prefix: 'build(deps)'
+
   - package-ecosystem: github-actions
     directory: /
     target-branch: beta
@@ -77,6 +108,18 @@ updates:
     commit-message:
       prefix: 'ci'
 
+  - package-ecosystem: swift
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      swift:
+        patterns: ['*']
+    commit-message:
+      prefix: 'build(deps)'
+
   - package-ecosystem: github-actions
     directory: /
     target-branch: alpha
@@ -88,3 +131,15 @@ updates:
         patterns: ['*']
     commit-message:
       prefix: 'ci'
+
+  - package-ecosystem: swift
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      swift:
+        patterns: ['*']
+    commit-message:
+      prefix: 'build(deps)'

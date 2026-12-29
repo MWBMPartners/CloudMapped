@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Dependency updates and where builds run — 29 December 2026
+
+Dependabot now watches the Swift package as well as the GitHub Actions, on all
+four channel branches, and groups security updates into one pull request per
+ecosystem. None of this takes effect until the file reaches `main`. The Swift
+build and test workflow no longer starts on a push or pull request: Apple builds
+run on the owner's Mac, and the workflow can still be started by hand. CodeQL
+and dependency review were not added, because a private repository needs a paid
+GitHub feature for both.
+
 ### Native project migration — 22 October 2026
 
 The desktop app now opens from a tracked native Xcode project and shared
