@@ -29,6 +29,7 @@ private final class RealServerPipe: @unchecked Sendable {
     private let process = Process()
     private let toServer = Pipe()
     private let fromServer = Pipe()
+    private let exited = DispatchSemaphore(value: 0)
     let folder: URL
     private let inbound: InboundBytes
     private var reader: Thread?
@@ -42,6 +43,9 @@ private final class RealServerPipe: @unchecked Sendable {
         process.standardOutput = fromServer
         process.standardError = FileHandle.nullDevice
         process.currentDirectoryURL = folder
+        // Set before starting, so the exit cannot be missed (issue #77).
+        let exited = self.exited
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
 
         // Everything the server says goes through the same splitter the real
@@ -81,7 +85,11 @@ private final class RealServerPipe: @unchecked Sendable {
     func stop() {
         try? toServer.fileHandleForWriting.close()
         process.terminate()
-        process.waitUntilExit()
+        // Not `waitUntilExit()`: it can miss an exit that has already happened
+        // when called from another thread, and then never returns (issue #77).
+        if exited.wait(timeout: .now() + 5) == .timedOut {
+            kill(process.processIdentifier, SIGKILL)
+        }
     }
 }
 

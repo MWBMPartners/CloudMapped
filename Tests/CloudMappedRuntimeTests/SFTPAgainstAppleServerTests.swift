@@ -35,6 +35,7 @@ private final class AppleSFTPServer {
     private let process = Process()
     private let toServer = Pipe()
     private let fromServer = Pipe()
+    private let exited = DispatchSemaphore(value: 0)
     private var framer = SFTPFramer()
     private var waiting: [(kind: UInt8, body: [UInt8])] = []
     let workingFolder: URL
@@ -49,6 +50,9 @@ private final class AppleSFTPServer {
         process.standardOutput = fromServer
         process.standardError = FileHandle.nullDevice
         process.currentDirectoryURL = workingFolder
+        // Set before starting, so the exit cannot be missed (issue #77).
+        let exited = self.exited
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
     }
 
@@ -77,7 +81,11 @@ private final class AppleSFTPServer {
     func stop() {
         try? toServer.fileHandleForWriting.close()
         process.terminate()
-        process.waitUntilExit()
+        // Not `waitUntilExit()`: it can miss an exit that has already happened
+        // when called from another thread, and then never returns (issue #77).
+        if exited.wait(timeout: .now() + 5) == .timedOut {
+            kill(process.processIdentifier, SIGKILL)
+        }
     }
 }
 
