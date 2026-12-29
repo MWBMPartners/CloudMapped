@@ -1,0 +1,7 @@
+// CloudMapped — Debug.xcconfig
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+#include "Shared.xcconfig"
+
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG
+SWIFT_OPTIMIZATION_LEVEL = -Onone
+ENABLE_TESTABILITY = YES

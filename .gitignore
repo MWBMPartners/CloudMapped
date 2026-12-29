@@ -60,3 +60,98 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# ─────────────────────────────────────────────────────────────────────────────
+# CloudMapped — §204
+# Ignore precisely. Do NOT broadly ignore useful source.
+#
+# Directory rules below are ROOT-ANCHORED (leading slash) on purpose. An
+# unanchored `logs/` or `diagnostics/` matches a directory of that name at ANY
+# depth, which silently swallowed Sources/Diagnostics/ — confirmed by
+# git check-ignore, and worse on a case-insensitive macOS filesystem.
+# ─────────────────────────────────────────────────────────────────────────────
+
+## Xcode build products & derived state
+DerivedData/
+build/
+*.moved-aside
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+
+## Native project source (D-013); keep unrelated workspaces ignored
+*.xcodeproj/
+*.xcworkspace/
+!/CloudMapped.xcodeproj/
+/CloudMapped.xcodeproj/*
+!/CloudMapped.xcodeproj/project.pbxproj
+!/CloudMapped.xcodeproj/project.xcworkspace/
+/CloudMapped.xcodeproj/project.xcworkspace/*
+!/CloudMapped.xcodeproj/project.xcworkspace/contents.xcworkspacedata
+!/CloudMapped.xcodeproj/xcshareddata/
+/CloudMapped.xcodeproj/xcshareddata/*
+!/CloudMapped.xcodeproj/xcshareddata/xcschemes/
+
+## Swift Package Manager
+.swiftpm/xcode/package.xcworkspace/xcuserdata/
+
+## Caches
+.cache/
+*.tmp
+
+## Secrets, signing credentials and API tokens — never commit
+.env
+.env.*
+!.env.example
+.netrc
+secrets/
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.pem
+*.key
+*.p8
+*.keychain
+*.keychain-db
+!**/testdata/**/*.pem
+!**/testdata/**/*.key
+Local.xcconfig
+*.local.xcconfig
+ExportOptions.local.plist
+
+## Local databases and their sidecars — journals and WALs contain row data
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+*.db-wal
+*.db-shm
+*.db-journal
+!**/testdata/**/*.sqlite
+
+## Diagnostics, logs and crash reports (root-anchored runtime output only)
+/logs/
+/diagnostics/
+*.log
+*.crash
+*.ips
+
+## Temporary transfer state (§65, §168)
+*.part
+*.partial
+*.cloudmapped-tmp
+.cloudmapped/tmp/
+
+## macOS
+.DS_Store
+
+## Swift Package Manager build output
+/.build/

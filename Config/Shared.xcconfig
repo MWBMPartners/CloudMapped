@@ -1,0 +1,33 @@
+// =============================================================================
+// CloudMapped — Shared.xcconfig
+// Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+// Proprietary and confidential.
+//
+// Settings common to every target and configuration. Configuration-specific
+// files #include this one, following the layering used in iHymns/appApple.
+// =============================================================================
+
+// D-006: macOS 15 deployment floor.
+// MUST match the `platforms:` declaration in Package.swift. Standalone SwiftPM
+// reads neither project.yml nor this file, so the two are kept in step by hand
+// and by the check in scripts/check-deployment-floor.sh.
+MACOSX_DEPLOYMENT_TARGET = 15.0
+
+SWIFT_VERSION = 6.0
+SWIFT_STRICT_CONCURRENCY = complete
+
+PRODUCT_BUNDLE_IDENTIFIER_PREFIX = ltd.mwbmpartners.cloudmapped
+
+// OG-7: the Apple Developer Team ID has not been supplied. Deliberately empty
+// so an unsigned build works and a signed one fails loudly rather than
+// silently signing with whatever identity happens to be present.
+DEVELOPMENT_TEAM =
+
+ENABLE_HARDENED_RUNTIME = YES
+CLANG_ENABLE_MODULES = YES
+SWIFT_EMIT_LOC_STRINGS = YES
+
+// Warnings that catch the classes of defect this product cannot afford.
+GCC_TREAT_WARNINGS_AS_ERRORS = NO
+SWIFT_TREAT_WARNINGS_AS_ERRORS = NO
+CLANG_WARN_DOCUMENTATION_COMMENTS = YES
