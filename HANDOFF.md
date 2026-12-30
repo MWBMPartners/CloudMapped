@@ -20,7 +20,7 @@ in `.claude/CLAUDE.md` load automatically.
 - `swift` is now started by hand only. Build and test on the Mac:
   `workstation.py run cloudmapped-swift` and `cloudmapped-xcode`.
 - The extra `CloudMapped-native-xcode` folder is gone; its work is in
-  `working/foundation`. The branch `working/native-xcode` is kept (PR 75).
+  `working/foundation`. PR 75 is closed unmerged; the branch `working/native-xcode` is kept.
 - PR 76 is merged. The intermittent SFTP test hang (#77) is fixed: 577 tests,
   0 failures, five runs in a row on the Mac.
 - Check, test and build on the Mac with `scripts/check.sh`. The
